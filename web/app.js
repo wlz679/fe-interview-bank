@@ -1,138 +1,84 @@
 /* 高级前端面试题库 · 前端应用
-   数据由 tools/build-web.mjs 注入到 #bank-data
-   进度存在 localStorage，纯离线可用 */
+   数据由 tools/build-web.mjs 注入到 #bank-data；纯逻辑在同目录 core.js（全局 MCB_CORE）
+   阅读位置存在 localStorage，纯离线可用 */
 (function () {
   "use strict";
 
+  var C = window.MCB_CORE;
   var DATA = JSON.parse(document.getElementById("bank-data").textContent);
   var CHAPTERS = DATA.chapters;
-  var ALL = DATA.questions;
   var KEY = "fe-interview-bank-v1";
 
-  var state = {
-    mode: "seq",
-    chapter: "all",
-    query: "",
-    order: null,
-    pos: 0,
-    revealed: true,
-    seen: {},
-    mastered: {}
-  };
-
+  var state = C.initial();
   var stage = document.getElementById("stage");
-  var railEl = document.getElementById("rail");
-  var input = document.getElementById("q");
-  var qcount = document.getElementById("qcount");
-  var plainCache = {};
 
-  /* ---------- 工具 ---------- */
-  function esc(s) {
-    return String(s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-  function plainOf(q) {
-    if (!plainCache[q.id]) {
-      var d = document.createElement("div");
-      d.innerHTML = q.answerHtml;
-      plainCache[q.id] = (d.textContent || "") + " " + q.title + " " + q.points;
-    }
-    return plainCache[q.id];
-  }
+  /* ---------- 持久化 ---------- */
   function load() {
     try {
       var raw = localStorage.getItem(KEY);
-      if (!raw) return;
-      var o = JSON.parse(raw);
-      state.seen = o.seen || {};
-      state.mastered = o.mastered || {};
-      state.chapter = o.chapter || "all";
-      state.mode = o.mode || "seq";
-      state.query = o.query || "";
-      state.pos = o.pos || 0;
+      if (raw) state = C.normalize(JSON.parse(raw), DATA);
     } catch (e) { /* 忽略损坏的本地记录 */ }
   }
   function save() {
-    try {
-      localStorage.setItem(KEY, JSON.stringify({
-        seen: state.seen, mastered: state.mastered,
-        chapter: state.chapter, mode: state.mode,
-        query: state.query, pos: state.pos
-      }));
-    } catch (e) { /* 隐私模式下写不进去也不影响使用 */ }
+    try { localStorage.setItem(KEY, JSON.stringify(C.persist(state))); }
+    catch (e) { /* 隐私模式下写不进去也不影响使用 */ }
   }
 
-  /* ---------- 列表 ---------- */
-  function matches(q, kw) {
-    if (!kw) return true;
-    return plainOf(q).toLowerCase().indexOf(kw) >= 0;
+  /* ---------- 调度：改状态 → 存 → 画 ---------- */
+  /* focus：auto = 有光标行滚到视野中部否则回页首；near = 光标行出视野才滚；top = 回页首；none = 不动 */
+  function dispatch(action, focus) {
+    state = C.reduce(state, action, DATA);
+    save();
+    render(focus);
   }
-  function listOf() {
-    var kw = state.query.trim().toLowerCase();
-    var out = ALL.filter(function (q) {
-      if (state.chapter !== "all" && q.chapter !== state.chapter) return false;
-      if (state.mode === "weak" && state.mastered[q.id]) return false;
-      return matches(q, kw);
-    });
-    if (state.mode === "random") {
-      out = out.slice();
-      for (var i = out.length - 1; i > 0; i--) {
-        var j = Math.floor(Math.random() * (i + 1));
-        var t = out[i]; out[i] = out[j]; out[j] = t;
-      }
+
+  function render(focus) {
+    if (state.view === "toc") {
+      stage.innerHTML = C.tocHtml(state, DATA);
+      bindToc();
+    } else {
+      renderQuestion();
     }
-    return out;
+    renderChapters();
+    applyFocus(focus);
   }
 
-  /* ---------- 渲染 ---------- */
-  function current() {
-    var list = listOf();
-    if (!list.length) return null;
-    if (state.pos >= list.length) state.pos = list.length - 1;
-    if (state.pos < 0) state.pos = 0;
-    return list[state.pos];
-  }
-
-  function chapterName(id) {
-    for (var i = 0; i < CHAPTERS.length; i++) if (CHAPTERS[i].id === id) return CHAPTERS[i].name;
-    return "";
-  }
-
-  function render() {
-    var list = listOf();
-    qcount.textContent = state.query.trim() ? (list.length + "/" + ALL.length) : (list.length + " 题");
-
-    if (!list.length) {
-      stage.innerHTML =
-        '<div class="empty"><h3>没有匹配的题目</h3><p>' +
-        (state.mode === "weak" ? "「未掌握」模式下，已掌握的题目被过滤掉了。<br>" : "") +
-        '换个关键词，或点顶栏「顺序」切回全部题目。</p></div>';
-      renderChapters(); renderStats();
+  function applyFocus(focus) {
+    var row = stage.querySelector('.toc-row[aria-current="true"]');
+    if ((focus === "auto" || focus === "near") && row) {
+      row.scrollIntoView({ block: focus === "auto" ? "center" : "nearest" });
       return;
     }
+    if (focus === "near" || focus === "none") return;
+    window.scrollTo(0, 0);
+  }
 
-    var q = current();
-    var isMastered = !!state.mastered[q.id];
-    var isSeen = !!state.seen[q.id];
-
+  /* ---------- 正文页 ---------- */
+  function renderQuestion() {
+    var list = C.listOf(state, DATA);
+    var q = list[state.pos];
+    if (!q) {
+      state = C.reduce(state, { t: "toc" }, DATA);
+      save();
+      stage.innerHTML = C.tocHtml(state, DATA);
+      bindToc();
+      return;
+    }
+    var nav = C.navState(state, DATA);
     var html = [];
-    html.push('<div class="crumb"><span>' + esc(q.id) + '</span><span>/</span><span>' + esc(chapterName(q.chapter)) + '</span></div>');
-
-    var tags = q.pointList.map(function (p, i) {
-      return '<span class="' + (i < 2 ? "hot" : "") + '">' + esc(p) + '</span>';
-    }).join("");
-    html.push('<div class="tags">' + tags + '</div>');
-
-    html.push('<h1 class="qtext">' + esc(q.title) + '</h1>');
+    html.push('<div class="crumb"><span>' + C.esc(q.id) + '</span><span>/</span><span>' + C.esc(C.chapterName(DATA, q.chapter)) + '</span></div>');
+    html.push('<div class="tags">' + q.pointList.map(function (p, i) {
+      return '<span class="' + (i < 2 ? "hot" : "") + '">' + C.esc(p) + '</span>';
+    }).join("") + '</div>');
+    html.push('<h1 class="qtext">' + C.esc(q.title) + '</h1>');
 
     html.push('<div class="actions">');
+    html.push('<button class="btn ghost" id="tocBtn">目录</button>');
     html.push('<button class="btn ghost" id="reveal">' + (state.revealed ? "隐藏答案" : "显示答案") + '</button>');
-    html.push('<button class="btn' + (isMastered ? " ghost on good" : " primary") + '" id="mark">' + (isMastered ? "已掌握" : "标记未掌握") + '</button>');
     html.push('<button class="btn ghost" id="copy">复制答案</button>');
     html.push('<span class="spacer"></span>');
-    html.push('<button class="btn ghost" id="prev"' + (state.pos <= 0 ? " disabled" : "") + '>← 上一题</button>');
-    html.push('<button class="btn ghost" id="next"' + (state.pos >= list.length - 1 ? " disabled" : "") + '>下一题 →</button>');
+    html.push('<button class="btn ghost" id="prev"' + (nav.prevEnabled ? "" : " disabled") + '>← 上一题</button>');
+    html.push('<button class="btn ghost" id="next"' + (nav.nextEnabled ? "" : " disabled") + '>' + nav.nextLabel + '</button>');
     html.push('</div>');
 
     html.push('<div class="answer-wrap' + (state.revealed ? "" : " is-collapsed") + '">');
@@ -148,40 +94,30 @@
     html.push('</div>');
 
     stage.innerHTML = html.join("");
-    bindStage(q, list);
-    renderChapters();
-    renderStats();
+    bindStage(q);
   }
 
-  function bindStage(q, list) {
-    var reveal = document.getElementById("reveal");
-    if (reveal) reveal.onclick = function () {
-      state.revealed = !state.revealed;
-      state.seen[q.id] = 1;
-      save(); render();
-    };
-    var mark = document.getElementById("mark");
-    if (mark) mark.onclick = function () {
-      if (state.mastered[q.id]) delete state.mastered[q.id];
-      else state.mastered[q.id] = 1;
-      state.seen[q.id] = 1;
-      save(); render();
-    };
-    var cp = document.getElementById("copy");
-    if (cp) cp.onclick = function () {
+  function on(id, fn) {
+    var el = document.getElementById(id);
+    if (el) el.onclick = fn;
+  }
+
+  function bindStage(q) {
+    on("tocBtn", function () { dispatch({ t: "toc" }, "auto"); });
+    on("reveal", function () { dispatch({ t: "reveal" }, "none"); });
+    on("copy", function () {
+      var btn = this;
       var d = document.createElement("div");
       d.innerHTML = q.answerHtml;
       var txt = q.title + "\n\n" + (d.textContent || "");
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(txt).then(function () { flash(cp, "已复制"); }, function () { flash(cp, "复制失败"); });
+        navigator.clipboard.writeText(txt).then(function () { flash(btn, "已复制"); }, function () { flash(btn, "复制失败"); });
       } else {
-        flash(cp, "复制失败");
+        flash(btn, "复制失败");
       }
-    };
-    var prev = document.getElementById("prev");
-    if (prev) prev.onclick = function () { goto(state.pos - 1, list); };
-    var next = document.getElementById("next");
-    if (next) next.onclick = function () { goto(state.pos + 1, list); };
+    });
+    on("prev", function () { dispatch({ t: "step", d: -1 }, "top"); });
+    on("next", function () { dispatch({ t: "step", d: 1 }, "top"); });
   }
 
   function flash(btn, msg) {
@@ -190,127 +126,82 @@
     setTimeout(function () { btn.textContent = old; }, 1200);
   }
 
-  function goto(i, list) {
-    var l = list || listOf();
-    if (!l.length) return;
-    state.pos = Math.max(0, Math.min(i, l.length - 1));
-    
-    save(); render();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  /* ---------- 目录页 ---------- */
+  function bindToc() {
+    Array.prototype.forEach.call(stage.querySelectorAll(".toc-row"), function (b) {
+      b.onclick = function () { dispatch({ t: "open", id: b.getAttribute("data-id") }, "top"); };
+    });
   }
 
+  /* ---------- 左栏 ---------- */
   function renderChapters() {
     var box = document.getElementById("chapters");
-    var html = [];
-    html.push('<button class="chap" data-ch="all" aria-pressed="' + (state.chapter === "all") + '"><span class="row"><span class="no">ALL</span><span class="nm">全部章节</span><span class="mini"></span></span><span class="track"><i style="width:' + pctAll() + '%"></i></span></button>');
+    var html = ['<button class="chap" data-ch="all" aria-pressed="' + (state.chapter === "all") + '">' +
+      '<span class="row"><span class="no">ALL</span><span class="nm">全部章节</span></span></button>'];
     CHAPTERS.forEach(function (c) {
-      var done = 0, tot = 0;
-      ALL.forEach(function (q) {
-        if (q.chapter !== c.id) return;
-        tot++;
-        if (state.mastered[q.id]) done++;
-      });
-      var p = tot ? Math.round(done / tot * 100) : 0;
-      var dots = "";
-      for (var i = 0; i < 5; i++) {
-        var k = Math.round(p / 100 * 5);
-        dots += '<i class="' + (i < k ? "on" : "") + '"></i>';
-      }
-      html.push('<button class="chap" data-ch="' + c.id + '" aria-pressed="' + (state.chapter === c.id) + '">' +
-        '<span class="row"><span class="no">' + esc(c.no) + '</span><span class="nm">' + esc(c.name) + '</span>' +
-        '<span class="mini">' + dots + '</span></span>' +
-        '<span class="track"><i style="width:' + p + '%"></i></span></button>');
+      html.push('<button class="chap" data-ch="' + C.esc(c.id) + '" aria-pressed="' + (state.chapter === c.id) + '">' +
+        '<span class="row"><span class="no">' + C.esc(c.no) + '</span><span class="nm">' + C.esc(c.name) + '</span></span></button>');
     });
     box.innerHTML = html.join("");
     Array.prototype.forEach.call(box.querySelectorAll(".chap"), function (b) {
       b.onclick = function () {
-        state.chapter = b.getAttribute("data-ch");
-        state.pos = 0; 
-        save(); render();
+        document.body.classList.remove("rail-open"); /* 窄屏：选完章就收起抽屉 */
+        dispatch({ t: "chapter", id: b.getAttribute("data-ch") }, "auto");
       };
     });
   }
 
-  function pctAll() {
-    var m = 0, s = 0;
-    ALL.forEach(function (q) {
-      if (state.mastered[q.id]) m++;
-      else if (state.seen[q.id]) s++;
-    });
-    return Math.round(m / ALL.length * 100);
-  }
-
-  function renderStats() {
-    var m = 0, s = 0;
-    ALL.forEach(function (q) {
-      if (state.mastered[q.id]) m++;
-      else if (state.seen[q.id]) s++;
-    });
-    var r = ALL.length - m - s;
-    document.getElementById("bm").style.width = (m / ALL.length * 100) + "%";
-    document.getElementById("bd").style.width = (s / ALL.length * 100) + "%";
-    document.getElementById("br").style.width = (r / ALL.length * 100) + "%";
-    document.getElementById("nums").innerHTML = "已掌握 <b>" + m + "</b> · 已看 " + s + " / " + ALL.length;
-    Array.prototype.forEach.call(document.querySelectorAll(".modes button"), function (b) {
-      b.setAttribute("aria-pressed", String(b.getAttribute("data-mode") === state.mode));
-    });
-  }
-
-  /* ---------- 事件 ---------- */
-  Array.prototype.forEach.call(document.querySelectorAll(".modes button"), function (b) {
-    b.onclick = function () {
-      state.mode = b.getAttribute("data-mode");
-      state.pos = 0; 
-      save(); render();
-    };
-  });
-
-  var t = null;
-  input.oninput = function () {
-    clearTimeout(t);
-    t = setTimeout(function () {
-      state.query = input.value;
-      state.pos = 0; 
-      save(); render();
-    }, 160);
-  };
-
-  document.getElementById("railToggle").onclick = function () {
-    document.body.classList.toggle("rail-open");
-  };
-
+  /* ---------- 键盘 ---------- */
   document.addEventListener("keydown", function (e) {
     var tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA") {
-      if (e.key === "Escape") { input.value = ""; state.query = ""; state.pos = 0; save(); render(); input.blur(); }
-      return;
-    }
-    var q = current();
-    var list = listOf();
-    if (e.key === "/") { e.preventDefault(); input.focus(); input.select(); return; }
-    if (e.key === " ") {
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return; /* 带修饰键的组合（Alt+← 浏览器后退、Ctrl+K 等）不拦截 */
+    var k = e.key;
+    /* 焦点在按钮上（目录行 / 左栏章节 / 操作区）时，Enter 与空格交给浏览器激活该按钮，避免双触发或抢走按键 */
+    if (tag === "BUTTON" && (k === "Enter" || k === " ")) return;
+    if (k === "Escape") {
       e.preventDefault();
-      if (q) { state.revealed = !state.revealed; state.seen[q.id] = 1; save(); render(); }
+      if (state.view === "q") dispatch({ t: "toc" }, "auto");
       return;
     }
-    if (e.key === "ArrowLeft") { e.preventDefault(); goto(state.pos - 1, list); return; }
-    if (e.key === "ArrowRight") { e.preventDefault(); goto(state.pos + 1, list); return; }
-    if (e.key === "r" || e.key === "R") {
-      state.mode = "random"; state.pos = 0;  save(); render(); return;
+    if (k === " ") {
+      if (state.view === "q") { e.preventDefault(); dispatch({ t: "reveal" }, "none"); }
+      return;
     }
-    if (e.key === "m" || e.key === "M") {
-      if (!q) return;
-      if (state.mastered[q.id]) delete state.mastered[q.id]; else state.mastered[q.id] = 1;
-      state.seen[q.id] = 1; save(); render(); return;
+    if (k === "ArrowRight") { e.preventDefault(); dispatch({ t: "step", d: 1 }, "top"); return; }
+    if (k === "ArrowLeft") {
+      e.preventDefault();
+      if (state.view === "q") dispatch({ t: "step", d: -1 }, "top");
+      return;
     }
-    if (e.key === "k" || e.key === "K") {
+    if ((k === "ArrowDown" || k === "ArrowUp") && state.view === "toc") {
+      e.preventDefault();
+      dispatch({ t: "cursor", d: k === "ArrowDown" ? 1 : -1 }, "near");
+      return;
+    }
+    if (k === "Enter") {
+      if (state.view === "toc") { e.preventDefault(); dispatch({ t: "enter" }, "top"); }
+      return;
+    }
+    if (k === "k" || k === "K") {
       var cp = document.getElementById("copy");
       if (cp) cp.click();
     }
   });
 
   /* ---------- 启动 ---------- */
+  document.getElementById("railToggle").onclick = function () {
+    document.body.classList.toggle("rail-open");
+  };
+  document.getElementById("brandCount").textContent = C.brandText(DATA);
+  /* 顶栏实际高度 → CSS 变量，供吸顶偏移（.rail / .toc-h）使用，字体与断点差异都由实测兜住 */
+  function syncTopH() {
+    var top = document.querySelector(".top");
+    if (top) document.documentElement.style.setProperty("--top-h", top.offsetHeight + "px");
+  }
+  window.addEventListener("resize", syncTopH);
+  syncTopH();
+
   load();
-  input.value = state.query;
-  render();
+  render("auto");
 })();

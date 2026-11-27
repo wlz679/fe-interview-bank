@@ -232,15 +232,17 @@ const data = {
 const tpl = readFileSync(join(WEB, "template.html"), "utf8");
 const css = readFileSync(join(WEB, "styles.css"), "utf8");
 const js = readFileSync(join(WEB, "app.js"), "utf8");
+const core = readFileSync(join(WEB, "core.js"), "utf8");
 const favicon = "data:image/svg+xml," + encodeURIComponent(readFileSync(join(WEB, "favicon.svg"), "utf8").trim());
 
 const out = tpl
   .replace("__MCB_STYLES__", () => css)
+  .replace("__MCB_CORE__", () => core)
   .replace("__MCB_APP__", () => js)
   .replace("__MCB_DATA__", () => JSON.stringify(data))
   .replace("__FAVICON__", () => favicon);
 
-const leftovers = ["__MCB_STYLES__", "__MCB_APP__", "__MCB_DATA__", "__FAVICON__"].filter((p) => out.indexOf(p) >= 0);
+const leftovers = ["__MCB_STYLES__", "__MCB_CORE__", "__MCB_APP__", "__MCB_DATA__", "__FAVICON__"].filter((p) => out.indexOf(p) >= 0);
 if (leftovers.length) {
   for (const p of leftovers) {
     const i = out.indexOf(p);

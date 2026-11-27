@@ -15,28 +15,7 @@ __MCB_STYLES__
   <button class="icon-btn" id="railToggle" aria-label="章节列表">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
   </button>
-  <div class="brand"><b>高级前端面试题库</b><span>2026 / 254</span></div>
-
-  <div class="modes" role="group" aria-label="刷题模式">
-    <button data-mode="seq" aria-pressed="true">顺序</button>
-    <button data-mode="random" aria-pressed="false">随机</button>
-    <button data-mode="weak" aria-pressed="false">未掌握</button>
-  </div>
-
-  <div class="search">
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
-    <input id="q" type="search" placeholder="搜索题干 / 考点 / 答案（按 / 聚焦）" autocomplete="off">
-    <span class="count" id="qcount"></span>
-  </div>
-
-  <div class="stat">
-    <span class="nums" id="nums"></span>
-    <div class="bar" title="已掌握 / 已看 / 未看">
-      <i class="m" id="bm" style="width:0"></i>
-      <i class="d" id="bd" style="width:0"></i>
-      <i class="r" id="br" style="width:0"></i>
-    </div>
-  </div>
+  <div class="brand"><b>高级前端面试题库</b><span id="brandCount">2026 / 375</span></div>
 </header>
 
 <div class="shell">
@@ -44,9 +23,9 @@ __MCB_STYLES__
     <h4>章节</h4>
     <div id="chapters"></div>
     <div class="foot">
-      <kbd>/</kbd> 搜索 &nbsp; <kbd>空格</kbd> 隐藏<br>
-      <kbd>←</kbd><kbd>→</kbd> 切题 &nbsp; <kbd>R</kbd> 随机<br>
-      <kbd>M</kbd> 标记 &nbsp; <kbd>K</kbd> 复制
+      <kbd>空格</kbd> 隐藏答案<br>
+      <kbd>←</kbd><kbd>→</kbd> 切题 &nbsp; <kbd>Esc</kbd> 目录<br>
+      <kbd>↑</kbd><kbd>↓</kbd> 选择 &nbsp; <kbd>Enter</kbd> 打开 &nbsp; <kbd>K</kbd> 复制
     </div>
   </aside>
 
@@ -56,11 +35,15 @@ __MCB_STYLES__
 <div class="hint">
   <span><kbd>空格</kbd>隐藏答案</span>
   <span><kbd>←</kbd><kbd>→</kbd>切题</span>
-  <span><kbd>M</kbd>标记未掌握</span>
-  <span><kbd>/</kbd>搜索</span>
+  <span><kbd>Esc</kbd>目录</span>
+  <span><kbd>↑</kbd><kbd>↓</kbd>选择 <kbd>Enter</kbd>打开</span>
+  <span><kbd>K</kbd>复制</span>
 </div>
 
 <script id="bank-data" type="application/json">__MCB_DATA__</script>
+<script>
+__MCB_CORE__
+</script>
 <script>
 __MCB_APP__
 </script>

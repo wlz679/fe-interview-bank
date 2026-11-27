@@ -1,0 +1,39 @@
+#!/usr/bin/env node
+/** 产物级守卫：对 Chrome 无头 --dump-dom 落盘的真实渲染 DOM 做字面命中数检查
+ * 用法（仓库根）：
+ *   & 'C:\Program Files\Google\Chrome\Application\chrome.exe' --headless=new --disable-gpu \
+ *     --user-data-dir="$env:TEMP\mcb_chrome_toc" --virtual-time-budget=8000 --dump-dom \
+ *     'file:///D:/E/独立站/前端面试/web/index.html' | Out-File -LiteralPath "$env:TEMP\mcb_toc_dom.html" -Encoding UTF8
+ *   node tools/check-web-dom.mjs "$env:TEMP\mcb_toc_dom.html"
+ * 期望值对应 docs/superpowers/plans/2026-11-27-章节目录页.md Task 3 Step 5（首屏 = 全部章节目录态）。
+ * 口径：渲染类模式只在剥掉 <script> 之后的 DOM 上数（内联的 core.js 源码里本身就有 class="toc-row 等字面量，各多算 1 次）；
+ *      __MCB_ 残留检查扫全文（含脚本）。 */
+import { readFileSync } from "node:fs";
+
+const file = process.argv[2];
+if (!file) { console.error("用法：node tools/check-web-dom.mjs <dom.html>"); process.exit(2); }
+const html = readFileSync(file, "utf8");
+const dom = html.replace(/<script\b[\s\S]*?<\/script>/g, "");
+const count = (needle, text) => text.split(needle).length - 1;
+
+/* [模式, 期望命中数, 是否扫全文] */
+const checks = [
+  ['class="toc-row', 375],
+  ['class="toc-h"', 17],
+  ["全部章节 · 目录", 1],
+  ['id="brandCount">2026 / 375<', 1],
+  ['id="qcount"', 0],
+  ['class="modes"', 0],
+  ['id="mark"', 0],
+  ["__MCB_", 0, true],
+];
+
+let bad = 0;
+for (const [needle, want, full] of checks) {
+  const got = count(needle, full ? html : dom);
+  const ok = got === want;
+  if (!ok) bad++;
+  console.log((ok ? "OK  " : "FAIL") + " " + JSON.stringify(needle) + (full ? " [全文]" : " [DOM]") + " => " + got + "（期望 " + want + "）");
+}
+console.log(bad ? "FAIL " + bad + " 项" : "ALL OK (" + checks.length + " 项)");
+process.exit(bad ? 1 : 0);
