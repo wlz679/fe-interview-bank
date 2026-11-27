@@ -1100,6 +1100,311 @@ function deepClone(value, seen = new WeakMap()) {
 - `structuredClone` 和手写深拷贝在 getter、Symbol 键、私有字段上的行为分别是什么？
 - 后端返回的金额是元还是分？在前端做加减和展示时，你会怎么设计这一层？
 
+### Q01-023. 函数式编程在前端到底解决了什么问题？什么时候它反而是负收益？
 
+**考察点**：不可变数据，纯函数，副作用隔离，引用相等与结构共享，函数式的心智成本与选型边界
 
+**参考答案**
+
+先给结论：函数式在前端的主要价值不是「函数是一等公民」（那早就成立了），而是三条纪律——**数据不可变、函数无副作用、副作用集中在边界**。这三条真正换来的东西只有两个：渲染结果可预测，计算结果可缓存。少了这两条，写成 `map`/`filter` 链也只是换了个语法皮。
+
+第一条纪律是不可变数据，它带来的不是「安全」，而是一套**以引用相等为变化检测依据**的机制。React 的 `useState` 在 setter 传入新值时用 `Object.is` 与旧值比较，相等就跳过重渲染；`React.memo`、`useMemo`、`useCallback` 的依赖比较同样按引用。所以「不修改原对象」不是洁癖，它是让这一整套优化真正生效的前提。
+
+```js
+// 反例：直接改 state 再 setState，引用没变 → React 直接跳过重渲染，界面不更新
+const [state, setState] = useState({ count: 0, list: [1, 2, 3] });
+state.count += 1;
+setState(state);
+
+// 正例：产出新对象，未变化的分支复用旧引用（结构共享）
+setState((prev) => ({ ...prev, count: prev.count + 1, list: prev.list }));
+```
+
+第二，**结构共享**才是不可变更新的收益点：它不是「全部复制」，而是只复制变化路径上的节点、共享未变分支，所以 `list` 那一行沿用旧引用时，包裹它的 memo 化子组件不会重渲染。Redux Toolkit 走的就是这条路线，用 Immer 的 `produce` 把「写起来像在改」的代码编译成「产出新对象」的结果。Vue 走的是另一条路：它的响应式基于 Proxy 做细粒度依赖收集（Vue 3.6 已把 `@vue/reactivity` 重构到 alien-signals 之上），**并不要求数据不可变**。这两条路线不冲突，因为它们回答的是不同问题：React 需要「怎么知道该重渲染」，Vue 需要「怎么知道该触发哪些更新」。
+
+第三条纪律是副作用隔离。渲染函数保持纯、副作用集中在 effect 与事件回调里，带来两个具体好处：服务端渲染时不会出现「渲染期间顺手发了个请求」这种不确定性；单元测试不需要去 mock 一堆浏览器 API。纯函数还额外买到了可缓存与可重放——memoize、reselect 这类工具能存在，前提就是输入相同必然输出相同。
+
+代价必须讲清楚，不然就是宣传稿。第一是**样板与心智成本**：嵌套更新要写多层展开，reducer 与 action 链有学习曲线，「纯函数」在团队里很容易退化成「到处 spread 但业务逻辑仍是过程式」。第二是**性能**：不可变更新天然是 O(n) 拷贝，`[...arr, item]`、`{...obj, k: v}` 每调一次都新建对象；高频更新场景（拖拽、输入法逐字校验、动画每帧、虚拟列表滚动）下，分配速率和 GC 压力是真实瓶颈，不是理论问题。第三是**调试成本**：值变了但引用没变、或者引用变了但值没变，这两类 bug 在时序里很难定位。第四是**库的限制**：`Object.freeze` 只冻结一层，嵌套对象照样能改；把冻结对象塞进 Vue 3 的 `reactive` 还会让 Proxy 的写入拦截失败，属于典型混用踩坑。
+
+什么时候不该上函数式？我的判据是看**变更频率与状态形状**。状态少、变更可枚举、需要重放/持久化/时间旅行的领域收益最高：编辑器、协同、交易流水、状态机、规则引擎。每帧都在改的连续量领域收益最低：动画进度、拖拽坐标、渲染性能瓶颈上的热路径、Canvas 与 WebGL 的缓冲区、输入框的受控值——这些场景用局部可变状态加命令式更新更直接，用不可变拷贝换来的「可预测」根本没人要。中间地带最容易出错：一个大列表每改一项就整体重建，是把 O(n) 拷贝塞进了本该 O(1) 的地方。
+
+最后一条现实约束是团队：没人愿意维护时，强行上不可变只会得到「一半不可变一半原地改」的混合体，比全过程式更难排查。所以实际落地顺序往往是：先在纯函数与 reducer 这一层建立纪律，再逐步扩大，而不是一开始就把整个状态树冻结。
+
+**面试官追问**
+- React 用 `Object.is` 比较 state，如果你的 reducer 里 mutate 了原对象又返回同一个引用，界面会发生什么？该怎么在测试里抓出这类错误？
+- Immer 的 draft 和 Vue 3 的 reactive 分别站在「可变」与「不可变」的哪一边，为什么这两套方案能在同一个生态里共存？
+- 什么情况下「不可变 + 结构共享」反而比原地修改更慢？给一个具体的量级判断方法。
+
+---
+
+### Q01-024. 手写一个 memoize：缓存键怎么设计、什么时候必须失效、内存怎么不炸？
+
+**考察点**：memoize，缓存键设计与序列化陷阱，TTL 与 LRU 失效策略，内存增长，SSR 下的请求级作用域与数据泄漏
+
+**参考答案**
+
+先给结论：memoize 本质是「用一次键构造的代价，换一次函数调用的代价」，只有当三个条件同时成立才划算——相同输入大概率重复出现、计算确实昂贵、结果在有效期内语义不变。三个条件缺一个，缓存就只是「更慢的调用」。
+
+缓存键是手写 memoize 翻车最多的地方。原始值（number/string/boolean/null/undefined）可以直接用；对象、数组、函数就必须序列化，而序列化本身就是一堆坑：`JSON.stringify` 对键的插入顺序敏感，`{a:1,b:2}` 与 `{b:2,a:1}` 会得到不同字符串，缓存直接穿透；`JSON.stringify` 会忽略值为 `undefined` 的属性、函数和 Symbol，`Date` 变成字符串，`Map`/`Set` 变成 `{}`，`BigInt` 直接抛 TypeError，遇到循环引用也抛 TypeError。
+
+```js
+function memoize(fn, options = {}) {
+  const { keyResolver = (...args) => stableKey(args), max = 500, ttl = Infinity } = options;
+  const cache = new Map(); // Map 保持插入序，可直接做 LRU 淘汰
+
+  function stableKey(args) {
+    return JSON.stringify(args, (key, value) => {
+      if (value instanceof Date) return { __t: 'date', v: value.getTime() };
+      if (value instanceof Map) return { __t: 'map', v: [...value.entries()] };
+      if (value instanceof Set) return { __t: 'set', v: [...value.values()] };
+      if (typeof value === 'bigint') return { __t: 'bigint', v: String(value) };
+      if (typeof value === 'function') return { __t: 'fn', v: value.name };
+      if (value && typeof value === 'object') {
+        // 排序键，保证 {a:1,b:2} 与 {b:2,a:1} 命中同一条目
+        return Object.keys(value).sort().reduce((acc, k) => ((acc[k] = value[k]), acc), {});
+      }
+      return value;
+    });
+  }
+
+  return function memoized(...args) {
+    const key = keyResolver(...args);
+    const now = Date.now();
+    const hit = cache.get(key);
+    if (hit && (hit.expire === Infinity || hit.expire > now)) {
+      cache.delete(key);
+      cache.set(key, hit);          // 重新插入，标记为最近使用
+      return hit.value;
+    }
+    const value = fn.apply(this, args);
+    cache.set(key, { value, expire: now + ttl });
+    if (cache.size > max) cache.delete(cache.keys().next().value); // 淘汰最久未使用
+    return value;
+  };
+}
+```
+
+要根治对象参数的问题，有三条路：给 memoize 开放 `keyResolver` 让调用方自己定义业务键（类似 reselect 的 inputSelectors，这是最可控的做法）；写一个处理循环引用与特殊类型的自定义序列化器；或者对需要按对象身份缓存的场景用 `WeakMap`。但 `WeakMap` 有个致命限制：它按引用做键，React 每次渲染都新建对象参数，等于永远 miss，缓存形同虚设——这是 memoize 在组件里「看起来没生效」最常见的原因。
+
+失效策略至少有四种，通常要叠加使用：TTL（按时间过期，适合有新鲜度要求的数据）、容量上限加 LRU/FIFO 淘汰（控制内存）、手动 `invalidate`/`clear`/按前缀批量删除（响应用户登出、数据变更）、以及**依赖变化时的失效**——缓存结果是「由某些输入推导出来的」，输入变了结果就必须重算，这要求所有影响结果的输入都进键。
+
+内存增长是默认行为，不做上限的缓存只增不减。量级感受：一条缓存条目连同键字符串大概几十到几百字节；缓存十万条就是几 MB 到几十 MB；长会话型应用（在线编辑器、后台管理系统、长时间挂着的标签页）里能一路涨到几十上百 MB，看起来没泄漏但内存单调上升。更糟的情况是缓存的闭包持有大对象，导致那些对象无法被 GC 回收。排查顺序：先看条目数与命中率计数，再在 DevTools 的 Memory 面板做 Heap snapshot 看 retained size，最后确认有没有把 DOM 节点或大数组塞进了缓存的值。
+
+**SSR 下还有一个更严重的坑：作用域**。模块级缓存（`const cache = new Map()`）在 Node 服务端是**进程全局**的，会跨请求共享。如果缓存内容依赖当前用户——用户 A 的数据被缓存后，用户 B 命中同一个键就拿到了 A 的数据，这是数据泄漏事故；如果缓存的是「含权限判断的结果」，还会直接导致越权。正确做法是把缓存放进请求作用域（每个请求新建一份），或者把用户维度编进缓存键。框架层面 React 服务端组件提供了请求级缓存工具 `cache`（只在单次渲染请求内有效），Next.js 16 的 Cache Components 与 `use cache` 则是跨请求缓存，需要显式的缓存键与失效标签——两者的失效模型完全不同，别混用。React 19.2 的特性列表里新增了 `cacheSignal`，也说明「缓存可失效」正在从应用层技巧变成框架的一等能力。
+
+最后说什么时候不该缓存：参数几乎不重复（命中率低，纯白占内存）；函数本身很便宜（键构造加 Map 查找可能比计算还贵）；结果依赖时间、随机数或网络（除非这些都进了键或被显式失效）；**函数有副作用**——memoize 会把「每次调用执行一次」变成「命中时不执行」，这是行为变更，比性能问题严重得多；需要实时性的数据（行情、库存）要按业务定 TTL，还要考虑后台标签页里定时器被节流导致失效不准。
+
+**面试官追问**
+- 你的 memoize 用 `JSON.stringify` 做键，遇到 `Map`、`Date`、循环引用分别会发生什么？各自的修法是什么？
+- 一个模块级缓存被 Node 服务端多个用户共享，最坏会发生什么？你会在架构上怎么避免？
+- 缓存命中率很高但服务内存持续上涨，你会按什么顺序排查？分别看哪几个指标？
+
+---
+
+### Q01-025. JavaScript 有哪些实现继承的方式？现代前端为什么越来越少用继承？
+
+**考察点**：原型链继承，Object.create，class 与 extends，组合与 mixin，私有字段与 brand check，组合优于继承
+
+**参考答案**
+
+先给结论：JavaScript 里真正的继承机制**只有一个**——原型链，其余全是围绕它的封装。构造函数加 `prototype`、`Object.create`、`class` 的 `extends`、mixin 组合，本质都在操作内部的 `[[Prototype]]` 槽。现代前端更少用继承，是因为继承表达的是「is-a」这种固定关系，而组件复用真正需要的是「把若干能力装配起来」，后者是组合的语义。
+
+四种方式要横向比。**构造函数加 prototype** 是经典写法，坑在 `Child.prototype = new Parent()` 这一行会真的执行父构造函数，父构造里的副作用被提前触发一次，且父构造写死的实例属性被所有子类实例共享污染；正确写法是 `Object.create(Parent.prototype)`，它只建对象不执行父构造。**`Object.create(proto, descriptors)`** 直接指定原型并可用属性描述符批量定义，不产生任何副作用，也支持 `Object.create(null)` 得到无原型对象——它没有 `toString`、`hasOwnProperty`，也不能被隐式转字符串，适合做纯字典（配置表、缓存键空间）；同时要记住 `__proto__` 是历史遗留的访问器属性，和 `Object.getPrototypeOf`/`setPrototypeOf` 操作的虽然是同一个内部槽，但走的是不同路径。
+
+**class** 提供了更严格的语义：类声明有暂时性死区，不能像函数声明那样提前使用；派生构造函数在 `this` 可用之前必须调用 `super()`，否则抛 ReferenceError；`super.method()` 的 `this` 按 home object 静态解析，行为与「拷贝继承」不同；类体天然是严格模式；类方法不可枚举。而 `#私有字段` 是真正的运行时私有——语法强制加上 brand check，接收者不是该类的实例就抛 TypeError，这是 `_underscore` 约定永远做不到的。
+
+```js
+function Parent(value) { this.value = value; }
+Parent.prototype.describe = function () { return 'Parent(' + this.value + ')'; };
+
+// 1) 经典原型链继承：父构造被真的执行了一次，且 constructor 指向错了
+function BadChild(value) { Parent.call(this, value); }
+BadChild.prototype = new Parent();
+
+// 2) Object.create：不执行父构造，但要手动修正 constructor
+function GoodChild(value) { Parent.call(this, value); }
+GoodChild.prototype = Object.create(Parent.prototype, {
+  constructor: { value: GoodChild, writable: true, configurable: true },
+});
+
+// 3) class extends：super() 之前不能碰 this；#secret 是真正私有
+class ClassChild extends Parent {
+  #secret = 0;
+  constructor(value) {
+    super(value);
+    this.extra = value * 2;
+  }
+  describe() { return 'Child(' + this.value + ') ' + super.describe(); }
+}
+```
+
+**组合与 mixin** 是另一条路：浅拷贝用 `Object.assign`，链式组合用 `class X extends mixin(Base)`。两个坑很实在——`Object.assign` 是浅拷贝，嵌套对象仍是共享引用，改一处会串到别处；多个 mixin 定义同名方法时**后者静默覆盖前者**，没有任何警告，排查成本极高，而混入的来源在调用栈里往往已经看不出来了。另外注意实例字段与原型方法的内存差别：类字段（含箭头函数字段）是每实例一份，箭头函数字段意味着每个实例创建一个闭包函数；原型上的方法所有实例共享。批量创建成千上万个小对象时，这个差别是可测量的。
+
+现代前端为什么转向组合：React 的官方思路就是「组件由组合而来」，Hooks 本身就是复用机制——组件需要什么行为就调用哪个 Hook，而不是继承某个基类；Vue 的 mixin 正是被组合式 API 取代的，理由与上面那条「命名冲突、来源不可追踪」完全一致；Vue 3 的插件体系也是组合思路（给能力、做配置），而不是让使用者去继承框架基类。库与 SDK 场景的结论更硬：给别人的东西加能力，组合的侵入性远小于要求对方继承你的基类——`provide`/`inject`、依赖注入、插件式配置都是这个模式。
+
+JavaScript 的继承当然没有 C++ 那种虚函数表带来的菱形歧义，但问题换了个形式出现：基类一改，所有子类被动跟着变；「is-a」被滥用后层次会僵化（而组合的自由度不受单继承限制）；mixin 链越长，`super` 调用链越深，调试栈越难读。
+
+我的选型判据是一句话：**基类会不会继续由你控制并持续演进？会，可以考虑继承；不会被你控制，或者需要多方能力自由装配，一律用组合。** 公共库、SDK、插件一律组合；业务内部那些契约稳定、确实是 is-a 的领域模型（比如自定义错误类型、框架基类），继承仍然合适。
+
+**面试官追问**
+- `Object.create(Parent.prototype)` 和 `new Parent()` 在子类实例上具体差别在哪？什么场景下必须用前者？
+- class 的 `#private` 字段和 `_underscore` 约定在运行时行为上差在哪？brand check 抛的是哪一类错误？
+- 你有 mixin 链 A、B、C 都定义了 `render`，怎么让冲突在开发期暴露而不是静默覆盖？
+
+---
+
+### Q01-026. 作用域链是怎么建立的？它和执行上下文、闭包、暂时性死区分别是什么关系？
+
+**考察点**：词法作用域与动态作用域，作用域链与 [[Scope]]，全局对象属性与全局声明环境记录，块级作用域，暂时性死区，with 与严格模式
+
+**参考答案**
+
+先给结论：作用域链是**函数或块被创建时冻结下来的一条「变量查找路径」**，查找时由内向外逐层走，命中即停。它在**定义时**确定，不是在调用时确定——所以 JavaScript 是词法作用域（静态作用域），不是动态作用域。闭包只是「这条链在函数返回后仍然活着」的另一种说法：闭包是作用域链被保留的结果，不是另一套机制。
+
+机制上分三块。第一，函数对象创建时带一份内部槽 `[[Scope]]`，指向它定义位置的词法环境（环境记录链）；调用时创建执行上下文，里面有 `this` 绑定、变量环境与调用栈信息；查找变量时沿 `[[Scope]]` 链向外走。动态作用域只在两种机制里近似出现：`with` 语句把对象的属性插进查找链，直接 `eval` 把 eval 的变量环境插进链。`with` 在严格模式与 ES 模块代码里都是语法错误（模块天然是严格模式），而且它让变量名解析结果依赖运行时对象属性，引擎很难再对这段代码做静态作用域分析，通常会退到更慢的执行路径；`with` 块内也不允许 `let`/`const` 声明。
+
+第二块是最容易被追问的分叉：**全局对象属性 vs 全局声明环境记录**。顶层 `var x = 1` 会在全局对象上创建属性（`window.x === 1`，且该属性不可配置）；顶层 `function f(){}` 同样如此。而顶层 `let`/`const`/`class` 只在全局声明环境记录里创建绑定，**不会**挂到 `window` 上——`window.x === undefined`，全局标识符 `x` 却照样能访问。推论一：顶层 `for (var i of list)` 循环完 `i` 会残留在 `window` 上（经典污染坑），`let` 不会。推论二：顶层先 `let x` 再 `var x` 会直接抛 SyntaxError（同一全局声明环境记录里重复声明），而两次 `var` 是允许的。跨环境引用全局对象用 `globalThis`（浏览器里等于 `window`，Worker 里等于 `self`，Node 里等于 `global`），比硬编码 `window` 更稳。
+
+```js
+var viaVar = 1;   // window.viaVar === 1（全局对象属性，不可配置）
+let viaLet = 2;   // window.viaLet === undefined（全局声明记录里的绑定）
+
+function scopeDemo() {
+  if (true) {
+    var inFunctionScope = 1;  // 函数作用域
+    let inBlockScope = 2;     // 块作用域
+  }
+  return [typeof inFunctionScope, typeof inBlockScope]; // ['number', 'undefined']
+}
+
+console.log(typeof undeclaredName); // 'undefined'，完全未声明不报错
+console.log(typeof probe);          // ReferenceError：probe 还在暂时性死区
+let probe = 1;
+```
+
+第三块是块级作用域与暂时性死区。`var` 是**函数作用域**（函数体最外层），`let`/`const`/`class` 是**块作用域**。一个真实陷阱：函数声明写在块里，严格模式下是块级绑定，非严格模式下浏览器还保留 Annex B 的兼容行为（把块内函数声明也挂到函数作用域），同一段代码在严格与非严格下行为不同——写库时这是能让人抓狂的问题。暂时性死区的语义要记准：`let`/`const`/`class` 的绑定在进入块时就被创建，但处于「未初始化」状态，访问抛 **ReferenceError**，不是返回 `undefined`；`var` 则先创建、值为 `undefined`，所以提前访问不报错。而 `typeof` 对完全未声明的标识符返回 `'undefined'`，对处于暂时性死区的标识符仍然抛 ReferenceError——这个差异是判断「某个标识符到底属于哪个作用域」的实用工具。
+
+三者的关系用三句话收住：执行上下文是「一次调用」的运行时快照（`this`、局部变量、调用栈）；作用域链是「创建时」确定的环境链，属于函数对象而不属于某次调用；闭包 = 函数 + 它捕获的那条链，链被延长到调用结束之后。
+
+工程判据也清楚：库代码一律用 ES 模块（天然严格、顶层不污染全局），不要往 `window` 挂东西；需要「私有」就用闭包或 `#` 私有字段，而不是靠命名约定；JS 没有真正的动态作用域，`with` 是唯一近似却被禁，真需要「运行时决定上下文」的语义，就显式把上下文对象作为参数传下去——这也正是 React context 和依赖注入在做的事。`eval` 里，直接调用在当前作用域执行，间接调用在全局作用域执行，几乎总是应该换成 `JSON.parse` 或显式解析。
+
+**面试官追问**
+- 顶层 `let x = 1` 和 `var x = 1` 在 `window` 上分别表现为什么？`delete window.x` 的结果有什么差别？
+- `typeof` 一个未声明的变量不报错，但 `typeof` 一个处于暂时性死区的变量会抛错，为什么？这个特性能用来做什么？
+- 除了严格模式和技术债之外，`with` 对引擎优化有什么具体影响？
+
+---
+
+### Q01-027. BOM 提供了哪些对象？在真实业务里怎么用？跨域与安全边界在哪？
+
+**考察点**：window，location，history，navigator，screen，localStorage，postMessage 与 origin 校验，noopener 与存储安全边界
+
+**参考答案**
+
+先给结论：BOM 不是「一堆能用的 API」，而是**浏览器把运行环境暴露成 JS 对象**的一层封装。它同时是能力入口（剪贴板、分享、地理位置、定时器、滚动）和**跨信任边界的主要攻击面**（跨窗口通信、存储、导航）。面试里答这题只列 API 一定丢分，每一类对象都要带一句「典型用途 + 一个安全边界」。
+
+**window** 是全局对象（等于 `globalThis`）。典型用途：`window.self`/`top`/`parent` 区分当前窗口、顶层窗口与父框架；`window.innerWidth`/`innerHeight` 是视口尺寸（别用 `screen.width`）；`window.scrollX`/`scrollY` 是滚动偏移；`devicePixelRatio` 挂在 `window` 上；`matchMedia` 监听媒体查询，用来替代 resize 轮询；`window.open` 打开新窗口。
+
+**location** 有「读 URL」和「导航」两套语义。读：`href`/`origin`/`protocol`/`host`/`hostname`/`port`/`pathname`/`search`/`hash`。导航：`location.href = url` 会产生历史记录，`location.assign(url)` 同样，`location.replace(url)` **不产生**历史记录（适合「重定向后不让用户退回来」），`location.reload()` 重载。想改 URL 又不刷新页面，用的是 `history.pushState`，不是 `location`。
+
+**history** 的坑最多，值得背下来。`history.length`、`back()`、`forward()`、`go(n)` 是基础；`pushState(state, title, url)` 与 `replaceState` 改 URL 不刷新，是 SPA 路由的基石。第一，`pushState` **不会**触发 `popstate`，只有前进后退才触发，所以路由实现必须在 push 之后自己同步一次渲染，漏了就会「点了没反应」；第二，`pushState` 的 URL 必须与当前同源，否则抛 SecurityError，且只能改路径与查询串；第三，`state` 必须能被结构化克隆（不能放 DOM 节点、函数），浏览器对它的体积也有上限。
+
+```js
+// 跨窗口通信：发送指定精确 origin，接收同时校验 origin 与 source
+const iframe = document.querySelector('iframe');
+iframe.contentWindow.postMessage({ type: 'ping' }, 'https://app.example.com');
+
+window.addEventListener('message', (event) => {
+  if (event.origin !== 'https://trusted.example.com') return; // 必须精确比较，不要用 includes
+  if (event.source !== iframe.contentWindow) return;         // 防止别的窗口冒充
+  if (event.data?.type === 'ping') {
+    event.source.postMessage({ type: 'pong' }, event.origin);
+  }
+});
+```
+
+**navigator** 的实用面很宽：`navigator.userAgent` 用于 UA 嗅探已经不可靠，现代做法是用 UA Client Hints 提供的 `navigator.userAgentData` 做特性分级；`navigator.onLine` 只反映网络接口状态，不等于「真能访问外网」；`navigator.clipboard` 需要安全上下文（HTTPS）加权限再加用户手势；`navigator.share` 是移动端原生分享；`navigator.geolocation` 需要 HTTPS 与授权，耗电且涉及隐私；`navigator.permissions.query` 做权限状态查询；`navigator.sendBeacon` 在页面卸载时上报埋点，比 `fetch` 配合 `keepalive` 更可靠；`navigator.hardwareConcurrency` 与 `navigator.deviceMemory` 只能当粗略档位参考，不能当精确值。
+
+**screen** 是最容易用错的一组。`screen.width`/`height` 是**显示器**物理尺寸，`availWidth`/`availHeight` 减去了任务栏等占位；`screen.colorDepth` 是色彩深度。响应式布局必须基于**视口**（`window.innerWidth` 或 `document.documentElement.clientWidth`），不是 `screen.width`——多显示器下 `screen.width` 指的是主屏，拖到副屏会出现布局跳变；移动端还要考虑 `visualViewport`，地址栏收起时 `window.innerHeight` 并不等于实际可视高度。
+
+**localStorage 与 sessionStorage** 按**源（origin）**隔离，只存字符串（对象要自己 `JSON.stringify`），常见配额约 5MB（各浏览器略有差异），而且是**同步 API**，读写都发生在主线程，几百 KB 的数据就能造成可感知的卡顿。`sessionStorage` 按标签页隔离。`storage` 事件只在**其他**同源标签页触发，本页改完不会收到自己触发的事件。隐私模式或用户禁用 cookie 的环境下写入可能直接抛异常，不 try/catch 兜底就会连带崩掉整条业务流程。
+
+安全边界是本题的分水岭。同源策略下跨源 iframe 的 DOM 读不到，但**引用本身拿得到**，所以能 `postMessage` 通信——规则是发送时必须给精确的 `targetOrigin`，绝不能用 `'*'` 承载敏感数据；接收时必须校验 `event.origin`（精确比较，`includes` 会被 `https://evil.com.trust.example` 这类构造绕过），必要时还要校验 `event.source`。反向标签劫持方面，用 `window.open` 打开的页面能拿到 `window.opener` 并改写它的地址，现代做法是 `target="_blank"` 配 `rel="noopener"`。存储边界上，`localStorage` 不可跨源共享，同源任意页面都能读，所以 XSS 一旦发生，存里面的 token 等于泄露；需要服务端读到的凭证应当放在带 `HttpOnly` 属性的 Cookie 里（JS 读不到），`SameSite` 与 `Secure` 也要设。
+
+选型判据：路由改 URL 不刷新用 `history.pushState` 配手动处理 `popstate`；页面卸载时的埋点用 `navigator.sendBeacon`，不要用同步 XHR；复制用 `navigator.clipboard.writeText` 并准备降级；持久化只放可重建、非敏感的数据（草稿、偏好），关键数据走服务端。
+
+**面试官追问**
+- `history.pushState` 之后 `popstate` 会触发吗？SPA 路由要怎么处理才不会漏渲染？
+- 用 `postMessage` 和 iframe 通信时，`targetOrigin` 与 `event.origin` 分别防住了什么？只校验其中一个行不行？
+- `localStorage` 在隐私模式下为什么可能抛异常？你会怎么封装这层存储？
+
+---
+
+### Q01-028. 判断一个元素是否进入可视区域，你该选哪种方案？
+
+**考察点**：getBoundingClientRect，IntersectionObserver，root/rootMargin/threshold，requestAnimationFrame 节流，布局抖动与曝光埋点
+
+**参考答案**
+
+先给结论：**默认答案是 `IntersectionObserver`**。它的定位就是「异步、批量、由浏览器在布局阶段统一计算」的可见性观察 API，既不用你在滚动事件里自己算几何，也避开了「scroll 回调里强制同步布局」这个经典性能陷阱。`getBoundingClientRect` 依然必要，但它的正确用途是**一次性精确测量**——拖拽、碰撞检测、吸附、精确坐标计算，而不是持续观察可见性。
+
+方案 A 是 scroll/resize 监听加 `getBoundingClientRect()`：每次滚动回调里取 `rect.top`/`rect.bottom` 与视口高度比较。它看起来简单，坑在于：读取 `getBoundingClientRect()` 会**强制浏览器同步计算样式与布局**，如果此前刚写过 DOM，就会发生 layout thrashing（一写一读反复重排）；还要注意它返回的是**相对视口**的矩形，要拿到文档坐标得加 `window.scrollX`/`scrollY`；移动端地址栏收放会让 `window.innerHeight` 变化，`resize` 事件的触发时机又不一致。量级感受：几百个元素时每帧可能触发多次布局，长列表滚动会肉眼可见地掉帧，而且这是**随 DOM 规模线性增长**的成本。
+
+方案 B 是 `IntersectionObserver`。`new IntersectionObserver(callback, { root, rootMargin, threshold })`，回调**异步**触发，浏览器会把同一批观察目标的变化合并成一次回调，一次拿到多条 `IntersectionObserverEntry`：`isIntersecting`（是否相交）、`intersectionRatio`（相交面积占目标面积的比例）、`boundingClientRect`（目标矩形）、`intersectionRect`（相交部分矩形）、`rootBounds`（根的矩形）、`time`（时间戳）。几何计算由浏览器在布局阶段统一完成并在合成层之外批量派发，回调里通常不触发额外的同步布局。
+
+```js
+const targets = new WeakMap();
+const observer = new IntersectionObserver(
+  (entries) => {
+    for (const entry of entries) {
+      const meta = targets.get(entry.target);
+      if (entry.isIntersecting) meta.onEnter?.(entry.intersectionRatio);
+      else meta.onLeave?.();
+    }
+  },
+  { root: null, rootMargin: '200px 0px', threshold: [0, 0.5, 1] }
+);
+
+const el = document.querySelector('#lazy-img');
+targets.set(el, { onEnter: () => { el.src = el.dataset.src; } });
+observer.observe(el);
+// 组件卸载时必须清理，否则闭包持有 DOM 引用造成内存泄漏
+// observer.unobserve(el); observer.disconnect();
+```
+
+三个选项怎么用是重点。`root` 默认为 `null` 表示视口；也可以指定某个祖先元素，表示「在这个滚动容器内可见」，但它必须是目标的祖先，否则会被忽略退回视口。`rootMargin` 相当于给根的矩形加外边距，**正值扩大、负值收缩**：`rootMargin: '200px'` 的典型用途是图片预取与懒加载，元素接近视口 200px 就开始加载，等到真正滚进去才加载会让用户看到一片空白。`threshold` 是数字或数组，表示相交比例的阈值线：`0` 表示「哪怕 1 像素相交也算」，`1` 表示完全可见才触发，数组形式 `[0, 0.5, 1]` 表示跨过任意一条线都回调——做「露出 50% 才算曝光」就要用数组。
+
+有三个坑必须提。第一，`observe()` 之后浏览器会**异步回调一次初始状态**，所以代码必须能处理「第一次回调就是不相交」，很多懒加载库就漏了这一步导致首屏图片不加载。第二，`isIntersecting` 和 `intersectionRatio` 回答的是两个问题：`isIntersecting` 是「有没有相交」，`intersectionRatio` 是「露出的面积占比」；目标本身尺寸极小时这个比例没有可比性，要判断露了多少得结合绝对面积。第三，`IntersectionObserver` 只反映与根的**裁剪相交**，它不告诉你元素**被什么挡住了**——要判断遮挡得用 `document.elementFromPoint`；而 `display:none` 的元素根本没有盒子，永远不会相交，所以懒加载前要确保元素有尺寸。
+
+方案 C 是 scroll 监听加 `requestAnimationFrame` 节流加几何量缓存：把测量合并到下一帧执行，避免一帧内多次布局，再用 `ResizeObserver` 观察尺寸变化、缓存矩形，只在尺寸或滚动时重算。它适合需要**连续位置数据**的场景（视差、吸附、拖拽跟随），因为 `IntersectionObserver` 只给「相交与否」，不给你精确滚动位置。
+
+```js
+let rafId = 0;
+function onScroll() {
+  if (rafId) return;
+  rafId = requestAnimationFrame(() => {
+    rafId = 0;
+    const rect = el.getBoundingClientRect();
+    const visible = rect.bottom > 0 && rect.top < window.innerHeight;
+    if (visible) {
+      el.src = el.dataset.src;
+      window.removeEventListener('scroll', onScroll);
+    }
+  });
+}
+window.addEventListener('scroll', onScroll, { passive: true });
+```
+
+选型判据：需要「进入/离开」布尔信号或曝光比例，用 `IntersectionObserver`；需要「此刻元素距视口顶部多少像素」这类精确位置，用 `getBoundingClientRect`；需要判断遮挡，用 `elementFromPoint`；极端情况下才用 scroll 加 rAF 节流兜底，且绝不要在 scroll 回调里直接读写布局。工程上元素上千时，用**一个** observer 观察多个目标，用 `WeakMap` 把 `entry.target` 映射回业务数据，不要给每个元素建一个 observer。曝光埋点还要额外去重——元素来回滚动会反复相交，通常配一个「已上报」集合，或按业务阈值只记一次。SSR 环境下要在组件里判断有没有 DOM 再初始化。
+
+**面试官追问**
+- 判断「元素露头」时你为什么用 `isIntersecting` 而不是 `intersectionRatio > 0`？两种写法在什么情况下结果不同？
+- `rootMargin: '200px'` 用来解决什么问题？和 `threshold` 搭配使用时要注意什么？
+- 懒加载图片在首屏 `observe()` 之后一直没加载，你会按什么顺序排查？
+
+---
+
+> 本章部分题干参考自 [febobo/web-interview](https://github.com/febobo/web-interview)（JS每日一题 社群维护的前端面试题库，其声明允许注明出处后转载）；答案、追问与取舍分析为本库原创重写。
+
+---
 

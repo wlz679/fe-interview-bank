@@ -678,3 +678,346 @@ Mock 的策略要分三层，按成本从低到高。第一层是纯前端的请
 - 你怎么判断一段逻辑属于 BFF 还是属于领域服务？给一个具体判据。
 - 前端用 Mock 开发、后端用契约测试，这个流程里谁是"真相来源"？
 - 契约变更如果绕过了流程直接通知，会有哪些隐性成本？
+
+### Q09-019. Node 的 Buffer 是什么？为什么不能直接用 JS 字符串处理二进制数据？它和 Uint8Array 是什么关系？
+
+**考察点**：Buffer 与 Uint8Array 的继承关系，堆外内存与 external memory 计量，UTF-8 变长编码与字节边界，Buffer.alloc 与 allocUnsafe 的安全差别，8KB 缓冲池与 allocUnsafeSlow，Buffer.concat 的复制成本，大文件必须走流的判断依据
+
+**参考答案**
+
+结论先给：Buffer 是 Node 里表示二进制字节块的类型，它继承自 Uint8Array，背后是一块由 Node 向 V8 申请的堆外连续内存。用 JS 字符串处理二进制会同时踩三个坑——编码不可逆、内存翻倍、安全性不可控——所以只要数据有可能是非文本（图片、压缩包、协议帧、加密结果、Protobuf、文件字节），就该用 Buffer。
+
+第一层是关系。`buf instanceof Uint8Array` 为真，Buffer 继承了 TypedArray 的全部能力：下标访问、`length`、`byteLength`、`subarray`、迭代器。三个差异必须记住。其一，Buffer 是 Node 专有类型，浏览器没有，要跨环境复用二进制接口就写 `Uint8Array` 或 `TextEncoder`/`TextDecoder`。其二，Buffer 同时暴露 `buf.buffer`（底层 ArrayBuffer）、`buf.byteOffset`（在池内的偏移）、`buf.length`（视图长度），而 `buf.buffer` 可能指向整块 8KB 缓冲池而不是你那一段；把 `buf.buffer` 整块交给 `createHash().update()` 或写进 HTTP 响应，会把同一块内存里别的请求的数据一起哈希、一起发出去，这是真实存在过的信息泄露形态。其三，TypedArray 的 `slice` 是复制，而 Buffer 的 `subarray`（以及已废弃的 `slice`）返回共享内存的视图，改视图就是改原 Buffer——跨线程、跨进程或缓存 Buffer 时必须清楚这个别名关系。
+
+第二层是为什么字符串不行。JS 字符串是 UTF-16 码元序列，不是字节序列。UTF-8 是变长编码：ASCII 1 字节、中文 3 字节、emoji 4 字节，所以 `str.length`（码元数）和 `Buffer.byteLength(str, 'utf8')`（字节数）是两个量，中文串前者是 2、后者是 6。把字节解成字符串时，任何不合法 UTF-8 序列都会被替换成 U+FFFD，这是不可逆的有损过程，原始字节再也回不来，而二进制数据、密文、签名值大量落在非法 UTF-8 区域。反方向也一样：`charCodeAt`/`codePointAt` 取的是 UTF-16 码元而不是字节，`String.fromCharCode` 限制在 0xFFFF 内，`btoa`/`atob` 只处理 Latin-1 字节串。内存上更吃亏：N MB 的 Buffer 转字符串，进程要同时持有 N MB Buffer 和一到两倍 N 的字符串，转回去还要再复制一次；而 Buffer 到 Buffer 可以共享同一块内存零拷贝。正确做法是用 `TextEncoder`/`TextDecoder` 做边界转换，并给 `TextDecoder` 传 `{ fatal: true }`，让非法字节直接抛错，而不是静默替换——静默损坏比报错难查得多。
+
+第三层是分配。`Buffer.alloc(size)` 拿一块清零内存，代价是归零；`Buffer.allocUnsafe(size)` 不归零，直接给你一段可能残留上次请求内容的内存，于是"写 8 字节却发出 1024 字节"就会泄露别人的数据或口令片段。所以默认永远用 `alloc`（或 `Buffer.from(string)`、`readFile` 这类本身就把内容写满的接口），只有确信会立刻写满整块、并且追求分配吞吐时才用 `allocUnsafe`，且必须配合 `fill(0)` 或立刻写满。这个差别背后是 Node 的缓冲池：为小对象保留了一块默认 8KB 的池（`Buffer.poolSize`），`Buffer.allocUnsafe()` 的小尺寸分配会复用它，`Buffer.allocUnsafeSlow()` 明确不共享池；`Buffer.alloc()` 走的是独立清零分配。什么时候需要 `allocUnsafeSlow`：对象要长期存活（缓存、分片）时，别占着池里的 8KB 不还。
+
+第四层是工程判断。Buffer 适合"数据在手、量级已知且很小"——几十 KB 以内的协议帧、摘要、签名值、序列化后的 JSON 字节。超过这个量级，或者根本不知道有多大（用户上传），必须用流：`createReadStream` + `pipeline` + 转码/上传流。因为 `Buffer.concat` 会把多块拼成完整副本，峰值内存瞬间变 2 倍；`fs.readFile` 一次性读整个文件，1GB 文件就是 1GB 常驻 Buffer，再 `toString('utf8')` 又要 1~2GB 字符串，容器内存 limit 一旦触顶，进程会被内核 OOM killer 直接杀掉（退出码 137），JS 层的 try/catch 接不住这种死法。
+
+选型判据：单块数据几十 KB 以内用 Buffer；需要"边读边处理"或数据源大小不可控用流；需要零拷贝共享内存用 `subarray` 视图而不是拷贝；跨环境复用的二进制接口用 `Uint8Array` 配 `TextEncoder`/`TextDecoder`。
+
+```js
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+
+// 1) 字节长度 ≠ 字符串长度
+const s = '中文';
+console.log(s.length);                      // 2（UTF-16 码元）
+console.log(Buffer.byteLength(s, 'utf8'));  // 6（3 字节 × 2）
+console.log(Buffer.from(s, 'utf8').length); // 6
+
+// 2) 安全分配 vs 快速分配
+const safe = Buffer.alloc(16);              // 独立清零
+const fast = Buffer.allocUnsafe(16);        // 可能含旧数据，写满前不要用
+fast.fill(0);                               // 或者干脆别用 unsafe
+
+// 3) 视图不是拷贝
+const pool = Buffer.alloc(8);
+const view = pool.subarray(0, 4);
+view.write('ab');
+console.log(pool.toString());                // 'ab' + 6 个 0 —— 共享内存
+
+// 4) 千万别把 buf.buffer 整块交出去
+const h = createHash('sha256');
+h.update(view);                             // 只更新这一段
+// h.update(view.buffer);                   // 可能是整块 8KB 池，会串数据
+```
+
+**面试官追问**
+- `buf.buffer`、`buf.byteOffset`、`buf.length` 各指什么，为什么 `buf.buffer` 可能比 `buf.length` 大？
+- 非法 UTF-8 字节解成字符串会发生什么，怎么让这个过程"失败得可见"而不是静默丢数据？
+- 除了文件大小，还有哪些信号能判断该从 Buffer 切换到流？
+- 容器里进程被 OOM killer 杀掉（退出码 137）和 JS 抛 `RangeError: Invalid string length` 有什么区别，排查时先看哪个指标？
+
+---
+
+### Q09-020. EventEmitter 是什么？手写一个实现；事件监听器泄漏怎么排查？
+
+**考察点**：发布订阅语义与同步派发，on/once/off/emit 语义，error 事件无监听即抛异常的约定，MaxListenersExceededWarning 与监听器基线，getEventListeners 与 async_hooks 排查，WeakRef/FinalizationRegistry 弱引用注册，AbortSignal 一次性清理，captureRejections
+
+**参考答案**
+
+结论先给：EventEmitter 是 Node 事件机制的基础设施，HTTP 服务、Streams、日志库几乎都建立在它之上。它本质上是一张"事件名到监听器数组"的表加一个同步派发循环。面试里手写一个精简版不难，难在把三件事说准：`error` 事件为什么特殊、监听器为什么会泄漏、以及什么时候该用 `once` 而不是 `on`。
+
+先看语义。`on` 注册、`emit` 同步触发全部监听器、`off`（`removeListener` 的别名）注销、`once` 内部包一层，触发一次后自动摘除。`emit` 的返回值告诉你"这次有没有人听"——在可选事件场景很有用，因为没有监听器不等于错误。派发是同步的：`emit` 里新注册的监听器会在本次派发中被调用，删除监听器只影响后续派发；监听器抛出的异常会沿调用栈冒泡出去，所以重活要放进 `setImmediate` 或异步函数，别把事件回调当成事务边界。
+
+`error` 的特殊语义是最容易出错的地方：如果 `emit('error', err)` 时没有任何 `error` 监听器，Node 会把这个错误抛出去——错误参数本身是 `Error` 就抛它，否则抛一个 ERR_UNHANDLED_ERROR。这意味着"发布错误事件"在零订阅者时会变成未捕获异常，把整个进程带走。所以设计事件接口时，要么保证调用方一定会注册 `error` 监听，要么在触发前检查监听数、自己处理掉，别让它逃逸。相关细节还有 `captureRejections`：`EventEmitter.captureRejections` 打开后，异步监听器返回的被拒 Promise 会自动转成 `error` 事件派发，而不是变成 `unhandledRejection`——大量 `async` 监听器的场景必须开，否则你永远不知道自己漏了哪条 catch。
+
+然后是泄漏。典型症状是进程 RSS 只涨不落，日志里刷 `MaxListenersExceededWarning: Possible EventEmitter memory leak detected`。这个警告的阈值是每个事件名默认 10 个监听器（`EventEmitter.defaultMaxListeners`，可以用 `emitter.setMaxListeners(n)` 调整，也支持按事件名单独设限）。但要理解它的本质：这是症状不是病根。真实病因通常三种：一是把 EventEmitter 挂在长生命周期对象上（全局单例、连接池、模块级变量），而监听器属于短生命周期的请求上下文，于是请求越多监听器越多；二是同一个 handler 被反复 `on` 注册（循环里或重试逻辑里注册前没先 off）；三是事件源（request、response、stream）被复用而不是销毁。
+
+排查有三层抓手。第一层是静态盘点：Node 的 `events` 模块提供 `getEventListeners(emitter, 'name')`、`emitter.listenerCount('name')`、`emitter.eventNames()`、`emitter.getMaxListeners()`，可以挂个诊断端点，或者在测试里断言"请求结束后监听器数量回到基线"——这个断言本身就是最好的防回归手段。第二层是告警捕获：监听 `process.on('warning', ...)` 拿到 `MaxListenersExceededWarning` 的完整堆栈，堆栈直接告诉你是哪个 `on` 调用点在反复加监听器。第三层是资源追踪：怀疑"事件源没释放"时，用 `async_hooks`（配合 `AsyncLocalStorage`）观察资源创建与销毁是否配对，这是 Node 官方定位泄漏的正规武器，比猜靠谱。
+
+修复方案按生命周期分三种。短生命周期的绑定用 `AbortController` 收口：把 `signal` 传给 `on`/`once`，请求结束时 `controller.abort()`，所有绑定一次性摘除——这是最干净的做法，因为清理责任集中在请求入口，不用散落到各个 error handler。长期存在的 handler（同一函数、同一上下文），注册时先 off 再 on，或者干脆用 `once`。当监听器本身不该阻止垃圾回收时（监听器捕获了大对象、事件源会被长期持有），用 `WeakRef` + `FinalizationRegistry` 做弱引用注册，让监听器随宿主对象一起消失。一次性清理的规范可以定成一句话：注册必须和 abort/deactivate 成对出现在同一个函数里，谁注册谁负责摘。
+
+选型判据：进程内解耦用 EventEmitter；跨进程、跨机器用消息队列或 HTTP 回调，不要拿 EventEmitter 假装远程通信。同一事件监听器稳定且只有个位数用 `on`；一次性回调用 `once`；需要"必须有人处理否则报错"的语义用 `error` 事件；需要"有没有人听都可以"的语义用普通事件并检查监听数。
+
+```js
+// 精简实现：够用，而且把 error 语义写对
+class Emitter {
+  #handlers = new Map();
+
+  on(name, fn, { signal } = {}) {
+    if (typeof fn !== 'function') throw new TypeError('listener must be a function');
+    let list = this.#handlers.get(name);
+    if (!list) this.#handlers.set(name, (list = []));
+    list.push(fn);
+    if (signal) {
+      if (signal.aborted) { this.off(name, fn); return this; }
+      signal.addEventListener('abort', () => this.off(name, fn), { once: true });
+    }
+    return this;
+  }
+
+  once(name, fn) {
+    const wrapped = (...args) => { this.off(name, wrapped); return fn.apply(this, args); };
+    return this.on(name, wrapped);
+  }
+
+  off(name, fn) {
+    const list = this.#handlers.get(name);
+    if (!list) return this;
+    const i = list.indexOf(fn);
+    if (i !== -1) list.splice(i, 1);
+    if (list.length === 0) this.#handlers.delete(name);
+    return this;
+  }
+
+  emit(name, ...args) {
+    const list = this.#handlers.get(name);
+    if (!list || list.length === 0) {
+      // error 是特殊的：无人监听时抛出去，而不是静默丢弃
+      if (name === 'error') {
+        throw args[0] instanceof Error
+          ? args[0]
+          : new Error('Unhandled error event: ' + String(args[0]));
+      }
+      return false;
+    }
+    for (const fn of [...list]) fn.apply(this, args); // 复制一份，允许回调里增删监听器
+    return true;
+  }
+
+  listenerCount(name) { return this.#handlers.get(name)?.length ?? 0; }
+}
+```
+
+```js
+// 真实用法：请求级监听器用 AbortSignal 一次性收口
+const ac = new AbortController();
+emitter.on('order:paid', onPaid, { signal: ac.signal });
+emitter.on('order:paid', onNotify, { signal: ac.signal });
+try {
+  await handleRequest();
+} finally {
+  ac.abort(); // 两个监听器一起摘掉
+}
+```
+
+**面试官追问**
+- `emit('error', err)` 在没有监听器时会发生什么，这个设计为什么能防止错误被无声吞掉？
+- `once` 是怎么做到"只触发一次"的，用 `on` 手工包装会在哪些边界上出错？
+- 遇到 `MaxListenersExceededWarning` 时你按什么顺序排查，为什么不应该第一步就调 `setMaxListeners(1000)`？
+- 什么场景下监听器应该用 `WeakRef` 而不是普通引用，怎么知道 WeakRef 已经被回收了？
+
+---
+
+### Q09-021. fs 模块怎么用？大文件读写怎样才不爆内存？
+
+**考察点**：readFile/writeFile 与流的取舍，readFileSync 阻塞事件循环的边界，createReadStream 的 highWaterMark 与背压，pipeline 的错误传播与 fd 回收，fs.promises 与 FileHandle 复用缓冲，external memory 计量与 OOM kill，fd 泄漏，watch 与 glob
+
+**参考答案**
+
+结论先给：fs 提供四类能力——整块读写的 `readFile`/`writeFile`、分块定长读的 `open` + `read`、流式的 `createReadStream`/`createWriteStream`、以及目录与元数据操作（`readdir`、`stat`、`opendir`、`watch`）。选哪一类，判据只有一条：数据是否可能大到装不进内存。配置文件、模板、小 JSON 用 `readFile`；用户上传、日志归档、导出报表、备份文件一律用流。
+
+先讲同步与异步的取舍。`fs.readFileSync` 会阻塞整个事件循环，在 Node 服务端意味着这一个请求卡住所有并发请求；它唯一的合理用途是进程启动阶段读配置、CLI 工具、或者在 Worker 线程里做重活。`fs.promises.readFile` 是异步 API，底层走线程池，不阻塞事件循环，但它仍然把整个文件读进内存再返回 Buffer，大文件的问题一个都没解决，只是把阻塞换成了内存占用。常见误区是"用了 async 就不会爆"——async 只解决阻塞，不解决内存。
+
+内存量级怎么估。`readFile` 拿到的是一份 Buffer（文件字节数 N），如果再 `toString('utf8')`，进程里会同时存在 N 字节 Buffer 和一份 UTF-8 字符串（V8 内部一到两字节一个字符，最坏接近 2N），转换过程还可能有中间副本。经验阈值是：文件超过几十 MB 就该警惕，超过百 MB 量级、单次请求量级就是"必爆"候选；如果容器内存 limit 只有 512MB，那么一次读 200MB 文件再加一次转字符串就已经逼近上限。还有一个容易被忽略的坑：Buffer 的内存算在 V8 的 external memory 而不是 old space，`process.memoryUsage().heapUsed` 看不出它涨了，要看 `external`、`arrayBuffers` 和 `rss`。而容器 limit 触顶时，进程是被内核 OOM killer 直接杀掉（退出码 137），JS 层 try/catch 完全接不住——这类事故的特征就是"没有异常、日志断在中间"。
+
+所以大文件要用流。`fs.createReadStream` 默认按 64KB 的块推进，也可以自己指定 `highWaterMark`。关键是要理解背压：往可写流写数据时 `write()` 返回 `false` 表示下游缓冲满了，此时必须等 `drain` 事件再继续写，忽略返回值内存就会无限增长（这与本章 Streams 那一题是同一套机制）。工程上最省心的写法是用 `node:stream/promises` 的 `pipeline` 串起整条链，它会把错误统一向上传播，并在任一环节失败时销毁其余流，避免 fd 泄漏。
+
+如果需要"读一块处理一块"（按行解析、边读边算哈希），用 `createReadStream` + `for await (const chunk of stream)`，异步迭代器会在缓冲满时自动暂停读取，是最不容易写错的写法。另一种是完全自己控制缓冲：`fs.promises.open` 拿到 FileHandle，循环 `await fh.read(buf, 0, buf.length, position)` 复用同一个 Buffer，避免每次分配新内存，适合"块大小固定、需要随机定位"的场景（比如解析定长记录的二进制格式）。
+
+还有几个必须点到的坑。fd 泄漏：`fs.open` 出来的 fd 必须 close，异常路径要 try/finally 保证；`fs.promises.open` 返回的 FileHandle 同样需要 `close()`，别指望 GC 一定及时回收——它可能回收，但时机不确定，文件删除操作会因此偶发失败。不要用 `readFile` 读目录，会抛 EISDIR。路径处理用 `path.join`/`path.resolve`，不要手拼分隔符。目录监听用 `fs.watch`，它在 Linux 上基于 inotify 且默认非递归（较新的 Node 在 Linux 上也支持了递归监听），大目录上要控制监听粒度。批量查找用 `fs.promises.glob`（较新的 Node 内置）或专门库，不要自己递归 readdir 拼路径，容易踩符号链接环。
+
+选型判据：小文件（几 KB 到几十 MB）且需要整体处理，用 `fs.promises.readFile`；大文件或大小不可控，用 `createReadStream` + `pipeline`；需要定长随机读，用 FileHandle.read 复用缓冲；需要边读边算，用异步迭代器；启动期一次性读配置，同步 API 完全没问题，但必须限制在启动路径，别在请求处理函数里调用。
+
+```js
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
+
+// 大文件：落盘 + 边读边压缩，内存占用与文件大小无关
+await pipeline(
+  createReadStream(srcPath, { highWaterMark: 64 * 1024 }),
+  createGzip(),
+  createWriteStream(dstPath),
+);
+```
+
+```js
+import { open } from 'node:fs/promises';
+
+// 定长随机读：复用同一块 Buffer，避免反复分配
+const fh = await open(srcPath, 'r');
+try {
+  const buf = Buffer.alloc(4096);
+  let position = 0;
+  for (;;) {
+    const { bytesRead } = await fh.read(buf, 0, buf.length, position);
+    if (bytesRead === 0) break;
+    position += bytesRead;
+    // 处理 buf.subarray(0, bytesRead)
+  }
+} finally {
+  await fh.close(); // 异常路径也必须关，否则 fd 泄漏
+}
+```
+
+**面试官追问**
+- `readFile` 和 `createReadStream` 在内存占用上的差别具体差几个数量级，怎么量化？
+- 进程被 OOM killer 杀掉（137）和抛 `RangeError` 在日志上有什么区别，你会先查哪个指标？
+- 手写流式读写时忘了处理 `write()` 返回 `false` 会发生什么，`pipeline` 额外规避了什么问题？
+- `fs.watch` 在大目录上为什么容易出问题，除了递归监听还有哪些降噪手段？
+
+---
+
+### Q09-022. process 对象和全局对象有哪些？process.env 有什么坑？
+
+**考察点**：process 的职责边界，globalThis 与 Node 全局集，process.env 在前端的构建期静态替换，NODE_ENV 对产物与依赖安装的影响，容器与 CI 的注入时机差异，process.loadEnvFile 与 dotenv，环境变量的字符串类型与大小写差异，优雅退出与信号处理
+
+**参考答案**
+
+结论先给：`process` 是 Node 进程与操作系统之间的桥，负责 `env`、`argv`、`cwd`、`exitCode`、`pid`、`memoryUsage`、`hrtime` 以及各类生命周期事件；Node 的全局对象是 `globalThis`（`global` 只是它的别名），上面挂着 `Buffer`、`process`、`console`、定时器和一整套 Web 标准 API。`process.env` 最大的坑只有一句：它是运行时数据，但在前端构建时会被打包器静态替换——同一份代码在服务端和浏览器里的语义完全不同。
+
+先说 process 的能力面。`process.env` 读环境变量，`process.argv` 是启动参数，`process.cwd()` 是当前工作目录（注意它跟 `__dirname` 不是一回事，cwd 会随 `chdir` 变），`process.execPath` 是可执行文件路径，`process.pid`/`process.ppid`、`process.uptime()`、`process.memoryUsage()`、`process.hrtime.bigint()`（做基准测试要用它而不是 `Date.now()`，后者受系统时钟调整影响）都是常用项。生命周期上要重点掌握两处：一是 `process.exitCode = 1` 而不是 `process.exit()`——后者会直接终止进程，当 stdout 是管道时可能把还没写出去的日志截断，优雅退出应该设置 exitCode 让事件循环自然收尾；二是信号处理，`SIGTERM`/`SIGINT` 里做优雅关闭（停止接新连接、等在途请求结束、关连接池、刷缓冲），很多 Node 服务在容器滚动更新时被杀得很难看，就是因为没接信号。
+
+再说全局对象。标准里是 `globalThis`（ES2020 起），Node 里 `global === globalThis`。Node 在全局提供了 `Buffer`、`process`、`console`、`URL`/`URLSearchParams`、`TextEncoder`/`TextDecoder`、`fetch`/`Headers`/`Request`/`Response`/`FormData`/`Blob`/`File`、`structuredClone`、`AbortController`/`AbortSignal`、`crypto`（WebCrypto）、`performance`、`atob`/`btoa`、`queueMicrotask`、`setImmediate`，以及 Node v26 默认启用的 `Temporal`。较新的 Node 还把 `navigator`、`WebSocket` 这类 Web API 放进了全局，这也是"Node 越来越像浏览器"的一部分。注意 `global` 是 Node 专有的，浏览器里没有，跨环境代码统一写 `globalThis`。
+
+现在讲 `process.env` 的坑，分三层。
+
+第一层是构建期静态替换。在浏览器产物里，打包器（webpack 的 DefinePlugin、Vite 的 define、Rspack 等）会在构建时把源码里的 `process.env.NODE_ENV` 字面量替换成 `"production"` 或 `"development"`，把其它 `process.env.API_BASE_URL` 这类字面量替换成你配置的值；Vite 另外提供 `import.meta.env`（`MODE`、`DEV`、`PROD` 以及 `VITE_` 前缀的变量）。也就是说前端代码里的 `process.env` 不是一个活的容器对象，而是构建期烘焙进去的常量。推论有三条：一是前端拿不到运行时才有的环境变量，构建时没注入的值在产物里就是 `undefined`；二是动态访问 `process.env[key]` 无法被静态替换，打包器只能把整个 `process.env` 对象塞进去，所以前端代码应当写死 key 而不是动态取；三是不要把密钥写进前端 env，`VITE_`/`NEXT_PUBLIC_` 这类前缀变量最终会明文出现在产物里，任何人看源码就能拿到。
+
+第二层是 NODE_ENV 决定产物差异。React 的生产构建会去掉开发期告警、PropTypes 校验和额外断言，换来更小更快；Vue 的开发构建带完整告警与调试钩子；很多状态管理库在非生产模式下挂额外的开发期检查。后果是：如果你用 development 构建部署到生产，会得到更慢、更大、带一堆不该给用户看的告警的产物，而且 React 开发版与生产版的调度行为不同，某些性能问题只在生产构建下才暴露。同时 `NODE_ENV=production` 还影响 npm 是否安装 devDependencies——这一点在 Dockerfile 里最容易踩：把 `ENV NODE_ENV=production` 写在构建阶段，`npm ci` 就不装 devDependencies，webpack、tsc 之类的构建工具直接缺失，构建失败。
+
+第三层是注入时机。容器里环境变量有三个来源，生效时机完全不同：Dockerfile 里的 `ENV`/`ARG` 是构建期烘焙进镜像层的；`docker run -e`、Kubernetes 的 `env`/`envFrom`（ConfigMap/Secret）是容器或进程启动时注入的；进程一旦启动，K8s 就不会自动重新注入，改了 ConfigMap 必须滚动重启 Pod。CI 里同理，GitHub Actions、GitLab CI 的变量是 runner 启动 job 时注入的。所以"我改了环境变量怎么没生效"的答案通常是：改的阶段和生效的阶段对不上。还有几个具体坑：环境变量的值永远是字符串，`process.env.PORT` 是 `"3000"` 而不是 3000；`process.env.DEBUG` 传空字符串时是 `""` 而不是 `undefined`，`if (process.env.DEBUG)` 会被空串判成假；Windows 上环境变量名大小写不敏感（`Path` 和 `PATH` 是同一个），Linux 上敏感，Node 在 Windows 主线程上遇到同名不同大小写的变量只保留排序靠前的一个，于是"我机器上有、线上没有"这种跨平台差异非常常见；`process.env` 可以写，但只影响当前进程，Worker 线程默认拿到的是一份拷贝（要共享得显式用 `SHARE_ENV`），子进程继承的是 fork 时刻的快照。
+
+最后是配置加载方式。较新的 Node 内置了 `process.loadEnvFile()`，启动时读 `.env` 即可，不必再引 dotenv；但要记住 `.env` 的一切：它启动时读一次，改了必须重启；多数实现不会覆盖已存在的环境变量；它只是开发便利，不适合生产，生产应当用容器/编排平台注入机密。机密放环境变量也有暴露面：它出现在 `/proc/<pid>/environ`、被 fork 的子进程继承、也容易被打进错误上报的上下文，所以高敏凭据更适合文件或专用密钥服务。
+
+选型判据：机密与部署相关配置由容器/编排平台在启动期注入，绝不烘焙进镜像层；开发期本地配置用 `.env` + `process.loadEnvFile()`；前端可公开的配置用 `VITE_`/`NEXT_PUBLIC_` 白名单前缀，并记住它是构建期常量；环境区分用 `NODE_ENV`，但只用于"要不要加载开发期代码与依赖"，不要用它承载业务分支。
+
+```js
+import process from 'node:process';
+
+const port = Number(process.env.PORT ?? 3000);   // env 永远是字符串
+const isProd = process.env.NODE_ENV === 'production';
+
+const server = app.listen(port, () => console.log('listening on ' + port));
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    console.log(sig + ' received, draining...');
+    server.close(() => {
+      process.exitCode = 0;   // 不要用 process.exit()，会截断管道里的 stdout
+    });
+    setTimeout(() => { process.exitCode = 1; }, 10_000).unref(); // 超时兜底
+  });
+}
+```
+
+**面试官追问**
+- 为什么前端产物里的 `process.env.NODE_ENV` 会被替换掉，动态写 `process.env[key]` 会发生什么？
+- Dockerfile 里把 `ENV NODE_ENV=production` 放在构建阶段会带来哪些具体问题？
+- 容器启动后修改 ConfigMap 为什么不生效，要让配置变更生效应该怎么做？
+- `process.env` 在 Windows 和 Linux 上有哪些行为差异，这类差异会怎么坑到人？
+
+---
+
+### Q09-023. 怎么实现一个 JWT 鉴权中间件？token 怎么续期、怎么撤销？
+
+**考察点**：JWT 三段结构与"只是编码不是加密"，HS256/RS256/ES256 的适用面，服务端固定算法与允许列表，算法混淆攻击，claims 校验清单（exp/nbf/iss/aud/jti），access 与 refresh 分工，刷新令牌轮换与重放检测，撤销方案（黑名单/白名单/版本号），401 与 403 分类，令牌存放位置与 CSRF
+
+**参考答案**
+
+结论先给：JWT 不是加密，payload 只是 base64url 编码，任何人都能解开看内容，所以它只能防篡改、不能防窥探。一个能上线的鉴权中间件必须同时做到四件事：服务端固定算法并只走允许列表、把 claims 校验做全、把 access token 与 refresh token 分工、并且有一条能落地的撤销路径。少任何一条，攻击面就开在那里。
+
+先讲结构与算法。JWT 是三段用 `.` 连接的字符串：header（`alg`、`typ`，有时含 `kid`）、payload（claims，如 `sub`、`exp`、`iat`、`iss`、`aud`、`jti`）、以及签名。签名是 `HMAC(secret)` 或 RSA/ECDSA 私钥对前两段的结果。`HS256` 对称：签发和验签共用一个密钥，适合单体服务；`RS256`/`ES256` 非对称：签发方持私钥，任何服务持公钥就能验签，适合多服务分发。工程上更推荐让鉴权中心统一签发、服务侧只拿公钥验签，这样任意一个服务泄露都不会让攻击者伪造令牌。
+
+算法混淆攻击是这题的核心。攻击者拿到一个 RS256 签发的令牌，把 header 改成 `{"alg":"HS256"}`，再用公钥当作 HMAC 密钥重新签名。如果服务端"信任令牌里的 alg"，拿同一个 key 去做 HMAC 校验，签名就通过了——攻击者于是能伪造任意身份。这正是"服务端固定算法加允许列表"这条规则的由来：中间件里写死只接受 RS256，绝不用 `header.alg` 决定验签方式，永远用密钥库里对应算法的那把密钥验。同源问题还有 `alg: none`（不签名），老库若不校验会直接放行。另一个坑是 `kid`：如果服务端按令牌里的 `kid` 去数据库或文件系统查密钥，`kid` 是不可信输入，必须先在已知密钥表里做白名单匹配，查不到就 401，不能直接拼进路径或 SQL。
+
+然后是 claims 校验清单，一个都不能少：`exp` 过期时间，给一点时钟偏移容忍（比如 5 秒）；`nbf` 生效时间；`iat` 签发时间；`iss` 签发方，防止别的系统的令牌打进来；`aud` 受众，防止 A 系统的令牌在 B 系统通用；`sub` 主体；`jti` 唯一标识，撤销方案要用。签名对但 claims 不合法，照样要拒。
+
+中间件骨架是：取令牌，校验签名，校验 claims，解析出主体，把主体挂到 `req` 上供下游使用。错误分类要能区分，因为前端要据此决定"静默刷新重试"还是"跳登录页"：没有令牌给 401 `token_missing`；过期给 401 `token_expired`；签名或格式非法给 401 `token_invalid`；令牌有效但权限不足给 403 `forbidden`（401 是"我不知道你是谁"，403 是"我知道你是谁但你不能做这件事"）。401 要带 `WWW-Authenticate` 头。细节上别把原始校验异常回给客户端，那会泄露实现细节，只回稳定的机器码。
+
+access 与 refresh 的分工决定了这套体系的形状。access token 短寿命（几分钟到一小时）、每次请求都带、用来访问业务接口；refresh token 长寿命（几天到几周）、只用来换新 access token、放在更安全的位置（HttpOnly + Secure + SameSite 的 Cookie，或只在服务端存储）。因为 refresh token 不高频使用，它的泄露窗口更致命，所以要加轮换：每次刷新都发一对新的 refresh token，并把旧的标记为已用；如果某个已被轮换掉的 refresh token 再次出现，说明它被复制走了，此时应把整个 token family 作废并要求重新登录——这叫重放检测，是当前主流实践。刷新接口本身还要限流，防撞库。
+
+撤销是纯无状态 JWT 的软肋：令牌一旦签发，服务端不查任何存储就无法让它失效。所以撤销只有三条路可选，代价递增。第一条是短 TTL 兜底：access token 只有 5 分钟有效，撤销最多 5 分钟后生效。绝大多数业务选这条，代价是登出后旧 token 短暂可用。第二条是版本号（token version）：在用户记录里放一个 `ver`，签发时写进 claims，验签时比对；改密码、封禁、管理员强制下线时把 `ver` 加一，所有旧令牌立刻作废。代价是每次请求要查一次用户存储，可以缓存几秒，适合全端下线这类粗粒度需求。第三条是黑名单与白名单：黑名单把已撤销的 `jti` 写进 Redis 并设置 TTL（TTL 取令牌剩余有效期），每次请求查一次；白名单（会话表）相反，存活跃会话，`logout all` 直接删记录。白名单天然支持查看登录设备和踢掉某台设备。代价是引入有状态存储和一次网络往返，高 QPS 场景必须本地缓存加短 TTL。
+
+选型判据：无状态优先、短 TTL 加轮换是默认答案，服务端不需要会话存储，横向扩容最省事；只有在明确需要"立即失效"或"会话管理界面"时，才引入版本号或黑名单/白名单。存储上黑名单用 Redis 天然合适（带 TTL 自动过期），但黑名单查询会成为每个请求的额外依赖，Redis 抖动会直接拖垮鉴权，所以本地缓存几秒并在查询失败时按拒绝处理更安全。
+
+最后是令牌存放位置。放 `localStorage` 的好处是 JS 读得到、好做 Authorization 头，坏处是 XSS 能直接偷走。放 HttpOnly + Secure + SameSite=Lax 的 Cookie，JS 读不到、XSS 偷不走，但浏览器会自动带上，于是变成 CSRF 问题，需要配 CSRF token 或严格 SameSite 加校验 Origin。折中方案是 access token 放内存（刷新页面即丢）加 refresh token 放 HttpOnly Cookie，配合短 access TTL，把 XSS 的收益压到最小，这也是当前比较主流的形态。
+
+```js
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+const jwks = createRemoteJWKSet(new URL('https://auth.example.com/.well-known/jwks.json'));
+
+export async function requireAuth(req, res, next) {
+  const token = readToken(req);
+  if (!token) {
+    return res.set('WWW-Authenticate', 'Bearer').status(401).json({ error: 'token_missing' });
+  }
+  let payload;
+  try {
+    // 关键：算法写死，绝不使用令牌 header 里的 alg
+    ({ payload } = await jwtVerify(token, jwks, {
+      algorithms: ['RS256'],        // 允许列表
+      issuer: 'https://auth.example.com',
+      audience: 'my-bff',
+      clockTolerance: 5,             // 秒级时钟偏移容忍
+    }));
+  } catch (err) {
+    const code = err.code === 'ERR_JWT_EXPIRED' ? 'token_expired' : 'token_invalid';
+    return res.set('WWW-Authenticate', 'Bearer error="invalid_token"').status(401).json({ error: code });
+  }
+  if (!payload.sub) return res.status(401).json({ error: 'token_invalid' });
+  req.user = { id: payload.sub, scopes: payload.scopes ?? [] };
+  next();
+}
+
+function readToken(req) {
+  const h = req.get('authorization');
+  if (h && h.startsWith('Bearer ')) return h.slice(7).trim();
+  return req.cookies?.access_token; // 走 Cookie 时同样要防 CSRF
+}
+```
+
+```js
+// refresh 轮换 + 重放检测：同一 family 里旧 token 再次出现 => 全部作废
+export async function refresh(oldRefreshToken) {
+  const claims = await verifyRefresh(oldRefreshToken);
+  const store = await sessionStore.get(claims.jti);
+  if (!store) throw new AuthError('refresh_revoked');
+  if (store.used) {                      // 已轮换过的 token 又出现 => 泄露
+    await sessionStore.revokeFamily(claims.fid);
+    throw new AuthError('refresh_reuse_detected');
+  }
+  const next = await issueTokens(claims.sub, { fid: claims.fid });
+  await sessionStore.markUsed(claims.jti, next.refreshJti, next.expiresIn);
+  return next;
+}
+```
+
+**面试官追问**
+- 算法混淆攻击具体是怎么构造的，为什么"服务端固定算法"能防住它？
+- `iss` 与 `aud` 校验各自防什么，多服务共用一个签发方时该怎么配？
+- 黑名单、白名单、版本号三种撤销方案各自适合什么场景，代价分别是什么？
+- refresh token 轮换里的重放检测是怎么发现泄露的，为什么发现后要作废整个 family？
+- 401 和 403 分别对应哪类问题，为什么前端要区分 `token_expired` 和 `token_invalid`？
+
+---
+
+> 本章部分题干参考自 [febobo/web-interview](https://github.com/febobo/web-interview)（JS每日一题 社群维护的前端面试题库，其声明允许注明出处后转载）；答案、追问与取舍分析为本库原创重写。
+
+---
+

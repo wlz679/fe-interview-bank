@@ -863,3 +863,167 @@ Vue 3.6 与 Vapor 的状态必须说准：稳定线是 3.5.x（2026-09 为 3.5.4
 - 如果一个页面的瓶颈是首屏加载而不是交互响应，换框架有意义吗，该怎么定位？
 - 什么样的界面结构是编译期优化难以处理的，遇到这类结构你会在框架里怎么解决？
 
+### Q07-023. v-if 和 v-for 的优先级是什么？写在同一个元素上会发生什么？
+
+**考察点**：v-if 与 v-for 优先级，Vue 2 与 Vue 3 行为反转，作用域可见性，同层使用的性能与语义代价，template 拆分与 computed 过滤，eslint-plugin-vue 规则
+
+**参考答案**
+
+结论先行：同一个元素上同时写 v-if 和 v-for，优先级在两个大版本里是相反的。Vue 2 是 v-for 优先级更高，Vue 3 改成了 v-if 更高。所以 `v-for="item in list" v-if="item.visible"` 这种最直觉的写法，在 Vue 2 里能跑，在 Vue 3 里是引用了尚未定义的循环变量，编译阶段就会报错。
+
+一，Vue 3 为什么改。优先级反转带来的直接收益是「先判断、再遍历」成为默认写法。Vue 2 的 v-for 优先意味着即使你把条件写在列表外层，条件为假时整份数组仍然要被迭代一遍、每个元素都要过一次条件判断，数组越大浪费越明显。Vue 3 让 v-if 提前，意味着整个列表都不满足条件时可以在进入循环前就短路，迭代器、临时节点一个都不会被创建。机制上这来自编译器的转换顺序：Vue 3 的编译器把 v-if 的转换排在 v-for 之前，v-if 的表达式先被求值，此时循环作用域还没建立。顺带一提，Vue 3 的迁移指南就是让写错了代码在升级时直接报错，而不是悄悄换语义。
+
+二，同层使用的三个具体问题。第一是语义：Vue 3 里 v-if 拿不到循环变量，你没法在同一个元素上表达「只渲染其中一部分」。第二是性能：条件就算写成与循环变量无关的形式（比如 `v-if="showList"`），Vue 2 的实现仍要在每轮渲染里逐项求值条件，是 O(n) 的额外开销；而 Vue 3 虽然让 v-if 能短路，但一旦条件为真，v-for 依旧要正常遍历整个数组，这部分开销一分没省。第三是可维护性：同层混写让「哪些节点会被渲染」这件事依赖编译器的优先级规则，读者要同时记住两个版本相反的语义，code review 时几乎必然被问。
+
+三，正确的拆分写法有三种，推荐程度递减。其一是用外层 template 承接 v-if，这是 Vue 3 官方迁移指南给的方向，key 落在真实渲染的元素上最稳：
+
+```html
+<!-- ✗ Vue 3 里 item 未定义，编译期报错 -->
+<li v-for="item in list" v-if="item.visible">{{ item.label }}</li>
+
+<!-- ✓ 把 v-if 挪进 template，作用域恢复正常 -->
+<template v-for="item in list">
+  <li v-if="item.visible" :key="item.id">{{ item.label }}</li>
+</template>
+```
+
+其二是用 computed 过滤列表，让模板只负责渲染，这是列表量大时的最优解，因为过滤结果被缓存，重复渲染不会重复过滤：
+
+```ts
+const visibleList = computed(() =>
+  list.value.filter((item) => item.visible)
+)
+```
+
+```html
+<li v-for="item in visibleList" :key="item.id">{{ item.label }}</li>
+```
+
+其三是把判断下沉到子组件内部，让组件自己决定渲不渲染，列表很大时还能减少父组件 patch 时要遍历的节点数。
+
+四，坑与边界。eslint-plugin-vue 的 `no-use-v-if-with-v-for` 规则在 Vue 3 项目里默认按 error 处理，因为此时 v-if 优先级更高、语义必然有问题；在 Vue 2 项目里只有当 v-if 不使用 v-for 作用域变量时才报错。另外在 Vue 3.6 的 Vapor Mode 下这块更敏感：Vapor 的性能前提是编译期能确定结构，运行时才决定分支的写法会削弱它的收益，同一套模板迁到 Vapor 前值得先把这层拆干净。
+
+五，选型判据：过滤条件依赖项本身 → computed 过滤；条件与项无关、且与列表解耦 → v-if 包裹整个 v-for；条件只在某一项内部生效 → 拆到子组件内部。
+
+**面试官追问**
+- Vue 3 把优先级改成 v-if 更高，除了短路性能之外还有哪些考虑？为什么直接报错而不是保留兼容行为？
+- computed 过滤和 template 包裹两种写法，在列表规模大且数据频繁变动时性能差多少？怎么验证？
+- 如果你在维护一套 Vue 2 遗留代码，`v-if` 和 `v-for` 同层用了上百处，你会按什么顺序改造？
+
+---
+
+### Q07-024. keep-alive 是什么？它缓存的到底是组件还是 DOM？有哪些坑？
+
+**考察点**：keep-alive 缓存组件实例，缓存 key 与 LRU 淘汰，include/exclude 匹配规则，activated/deactivated 钩子，缓存组件不卸载的副作用泄漏，storage container 导致的 DOM 测量为 0
+
+**参考答案**
+
+结论先行：keep-alive 是 Vue 内置的抽象组件，作用是缓存被切走的组件实例。缓存的是组件实例及其内部状态，不是 DOM 快照、不是 HTML 字符串。它把「卸载再重建」换成「失活再激活」，代价是实例常驻内存。
+
+一，机制。keep-alive 内部维护一张 key 到 vnode 的缓存表，默认 `max` 是 10，超出后按最近最少使用淘汰，被淘汰的那个才会真正销毁。缓存 key 由组件类型和 vnode 上的 key 共同决定，所以同一个组件用不同参数渲染时，如果不传 key 就会共用一份缓存实例，状态也会串。首次进入时组件正常走完创建与挂载；之后被切走时触发 deactivated 而不是 unmounted，切回来时触发 activated。
+
+二，include 和 exclude 的匹配规则：按组件的 `name` 选项匹配，不是文件名、也不是父组件里写的标签名。支持字符串（逗号分隔）、数组和正则，正则必须写成 `/pattern/` 形式。踩坑最多的场景是路由：
+
+```html
+<router-view v-slot="{ Component }">
+  <keep-alive :include="['UserList']">
+    <component :is="Component" />
+  </keep-alive>
+</router-view>
+```
+这里的 include 匹配的是最终渲染出来的页面组件的 name，而 keep-alive 包着的是 router-view，所以必须在页面组件里声明 name（选项式写 `name`，组合式写 `defineOptions({ name: 'UserList' })`），否则匹配不上、缓存根本不生效，而且没有任何报错。
+
+三，本题最该讲的生命周期坑：被缓存的组件不会卸载，unmounted 不会触发，mounted 也不会在重新激活时再执行一次。于是写在 mounted 里启动的 setInterval、WebSocket 订阅、addEventListener 会在多次切换后叠加成多份——表现是内存持续上涨、埋点重复上报、接口请求成倍增加，而这类问题在开发环境切几次看不出来，往往是线上跑半小时才暴露。正确做法是把这类副作用统一放进 activated 里建立、deactivated 里清理，并用 onScopeDispose 或组件卸载钩子兜底。判断标准很简单：凡是「在 mounted 里启动」的东西，都要问一句「它在 deactivated 里停了吗」。
+
+四，另一个高频坑：keep-alive 失活时会把该组件的 DOM 移进一个游离的 storage container，而不是简单加 display:none。这意味着在 deactivated 阶段用 ref 去量 `getBoundingClientRect()` 得到的是 0，因为节点已经不在文档流里；同理，失活组件内部用 querySelector 拿到的节点在文档中并不存在。做尺寸测量要放在 activated 里。
+
+五，选型判据与边界。Tab 切换、列表与详情来回、需要保留筛选条件、滚动位置、表单草稿 → 用 keep-alive。页面级路由如果不需要保留任何状态 → 不用，默认 router-view 每次重建更省内存。实例多时必须设 `max` 上限，而不是让它无限缓存。与 Transition 一起使用时顺序应是 `<Transition>` 在外、`<KeepAlive>` 在内，否则重新激活的进出场过渡可能不生效。另外服务端渲染阶段 keep-alive 基本没有意义，缓存的是客户端实例，SSR 与 hydration 场景下不要指望它跨请求保留状态。
+
+**面试官追问**
+- keep-alive 缓存的是 vnode 还是组件实例？`max` 淘汰时具体发生了什么？
+- include 为什么按组件的 name 匹配而不是标签名？路由场景下怎么配置才对？
+- 一个被 keep-alive 缓存的页面里挂了 WebSocket，用户来回切了 10 次会有什么现象？怎么改？
+
+---
+
+### Q07-025. mixin 是什么？它和组合式函数怎么选？
+
+**考察点**：mixin 选项合并规则，生命周期钩子顺序，watch 与 data 的合并差异，来源不可读问题，隐式 inject 与模块顶层状态共享，Vue 3 官方推荐组合式 API
+
+**参考答案**
+
+结论先行：mixin 是选项式的横向复用机制，把一组选项打包成对象，在多个组件里通过 `mixins: [...]` 引入。Vue 3 里它仍然可用、合并行为完全延续 Vue 2，但官方方向是组合式 API，新代码基本不建议再写 mixin。
+
+一，它解决什么问题：让「表单校验规则」「分页逻辑」「埋点上报」这类横切逻辑不必复制到每个组件里。
+
+二，合并规则，这是必答点。同名 data 会合并成一个对象，冲突键以组件自身的为准，组件覆盖 mixin；methods 和 computed 同样是组件覆盖 mixin；watch 不覆盖而是合并成数组，组件和 mixin 的 handler 都会执行；props 合并为对象，冲突时组件优先；生命周期钩子的执行顺序是多个 mixin 按数组书写顺序依次执行、组件自身的钩子永远排在最后；inject 也是组件自身提供的优先于 mixin 提供的。总结成一句话：data、methods、computed、props 是「组件覆盖 mixin」，watch 是「都执行」，钩子是「mixin 先、组件后」。
+
+三，mixin 最大的问题是来源不可读。一个组件里 this.fetchUser 到底来自哪个 mixin、哪个 data 字段被覆盖了，代码里完全看不出来，因为 mixin 是隐式合并，没有作用域边界。冲突时静默生效，没有警告，排查成本极高。其次是隐式依赖：mixin 内部 inject 了某个 key，就默认要求祖先 provide，换个复用位置就炸。还有一个隐蔽的坑——如果把状态写在 mixin 模块的顶层而不是 data 里，那份状态会被所有使用该 mixin 的组件共享，是货真价实的跨实例污染。
+
+四，和组合式函数的取舍。组合式函数是普通函数，参数和返回值都显式，多个 composable 可以自由组合不存在命名冲突，返回值的类型跟着 TS 推断走，测试时也能脱离组件单独调用。mixin 则是 this 绑定加隐式合并的面向对象式复用，TS 下要靠声明合并才能拿到完整类型。这就是 Vue 3 官方推荐组合式函数的根本原因：可读性、可组合性、可测试性三者同时变好。
+
+五，选型判据：跨组件复用的业务逻辑一律用 composable；同一棵树里少数兄弟组件共享状态用 provide/inject 或 Pinia；给所有组件无差别地加一层横切行为（统一埋点、全局错误上报）用 app.mixin 或者更合适的插件；纯遗留 Vue 2 代码继续维护 mixin 可以接受，但迁移期应当逐个改写成 composable。
+
+六，坑与边界：mixin 里启动的副作用（定时器、事件监听、订阅）必须自己清理，一旦漏写就会泄漏到所有使用它的组件，而且因为来源不可读很难排查。组合式函数可以用 onScopeDispose 把创建与清理写在同一处，作用域边界清晰得多。所以「什么时候不该用 mixin」和「什么时候必须用 composable」其实是同一个答案。
+
+**面试官追问**
+- mixin 和组件自身的选项冲突时，data、methods、watch、生命周期钩子分别按什么规则合并？
+- Vue 3 官方为什么不推荐 mixin？组合式函数解决了它的哪几个问题，又留下了什么？
+- mixin 里写了一个 setInterval，在组件被 keep-alive 缓存的场景下会出什么问题？
+
+---
+
+### Q07-026. $nextTick 是什么？它到底在等什么？哪些场景必须用它？
+
+**考察点**：nextTick 的微任务实现，Vue 调度器与回调的先后顺序，DOM 更新后读取尺寸，watch 的 flush 时机，链式调用，误用导致的多轮渲染，与 requestAnimationFrame 的边界
+
+**参考答案**
+
+结论先行：$nextTick 用来表达「等 Vue 把这一轮 DOM 更新做完之后再执行我的回调」，它等的是 Vue 的渲染刷新，不是数据提交、也不是浏览器绘制。本质是把回调挂进一个微任务队列（Promise.then），而 Vue 的组件更新 flush 排在同一个微任务队列里更靠前的位置，所以回调执行时 DOM 已经是新的。
+
+一，实现机制。Vue 3 的 nextTick 返回一个 Promise，内部把回调存进 pending 数组，用 `Promise.resolve().then()` 触发；而 scheduler 刷新组件更新时同样用微任务把 flushJobs 推进队列。数据变更触发更新时 flushJobs 先入队，随后调用的 nextTick 回调后入队，于是 flush 先跑、回调后跑——这正是「nextTick 里能拿到更新后的 DOM」的根本原因，不是巧合。它也提供了全局导出的独立函数形式（从 vue 引入 nextTick），在组件外部也能用。
+
+二，必须使用它的场景有四类：一是数据变更后读取 DOM 的尺寸或位置，比如 offsetHeight、getBoundingClientRect、scrollTop，因为改数据只是改了内存里的状态，DOM patch 是异步批处理的，此刻读到的还是旧值；二是在 watch 里操作 DOM，但更推荐把 watch 改成 `flush: 'post'`，语义更清楚；三是 v-for 更新后拿到新增的节点做下一步操作；四是链式使用，`nextTick(() => a()).then(() => b())`，或者在 async 函数里 `await nextTick()`。
+
+三，误用陷阱，这一条最能区分候选人。在 nextTick 回调里继续改数据，并不是「提前渲染」，而是把这一轮更新再推迟一轮：回调执行时 DOM 已更新，你在回调里改状态会触发新一轮调度，渲染要等到下一个微任务，你还得再等一次 nextTick 才看得到。写成「改数据 → nextTick → 改数据 → nextTick」的链条就会造成多轮渲染，频繁操作时甚至可能打转。规矩很简单：nextTick 回调里只读不写。另一个常见误解是以为 nextTick 等的是浏览器绘制。微任务在渲染之前执行，此时读布局会强制同步回流、拿到的是新值，但用户可能还没看到画面变化；要等下一帧得用 requestAnimationFrame，两者边界不同。
+
+四、其他边界：nextTick 只保证「这一轮 flush 已完成」，不保证后续更新已生效；回调执行前组件被卸载或被 v-if 切掉时，节点已不存在，访问 DOM 前要判空；服务端渲染里 nextTick 依然可用，但那时根本没有 DOM。
+
+五，什么时候不该用 nextTick：能用更声明式的方式就别用。`flush: 'post'` 的 watch、watchPostEffect、onUpdated、onMounted 都比手动 nextTick 更贴合语义，而且依赖关系能被工具读懂、维护成本更低。nextTick 真正的定位是「在组件体系之外也需要等一次渲染」的兜底手段。
+
+**面试官追问**
+- nextTick 到底在等什么？为什么它能保证回调执行时 DOM 已经更新？
+- 在 nextTick 回调里再修改响应式数据会发生什么？为什么可能造成多次渲染？
+- 想在 DOM 更新后测量元素尺寸，nextTick、watch 的 flush: 'post'、requestAnimationFrame 三者怎么选？
+
+---
+
+### Q07-027. 组件和插件有什么区别？插件的安装和使用流程是怎样的？
+
+**考察点**：组件与插件的职责边界，app.use 的执行流程与去重，install 内可用的 app API，全局组件与全局属性注册，指令注册与 provide，插件适用场景，按需引入与 tree-shaking
+
+**参考答案**
+
+结论先行：组件和插件不在同一个维度。组件是可复用的界面单元，靠 props、emit、slot 和外部协作；插件是往应用上安装能力的机制，靠 install 把自身注册进 app 实例。组件解决界面复用，插件解决能力接入。
+
+一，app.use 到底做了什么，按顺序说清楚。第一步检查去重：同一个 app 上重复 use 同一个插件只会生效一次，开发环境会给出「Plugin has already been applied to target app」的提示；而在 SSR 场景里每个请求会创建新的 app 实例，各装一份是正确用法。第二步调用 install：如果插件是对象，就取它的 install 属性；如果插件本身是函数，就直接当 install 用。install 是同步执行的，通常把参数一并透传，而且传参只对第一次安装生效。第三步，install 内部可以调用一整套 app API：`app.component` 注册全局组件、`app.directive` 注册全局指令、`app.provide` 提供应用级依赖、`app.config.globalProperties` 挂全局属性、`app.mixin` 混入全局选项、`app.use` 继续装别的插件、`app.config.errorHandler` 挂全局错误处理。时机上应当在 `app.mount()` 之前调用，因为 mount 之后再注册全局组件，已经渲染出去的树不会回填。
+
+二，什么时候该写插件。全局工具库是最典型的场景：HTTP 客户端、埋点 SDK、国际化、权限控制。UI 组件库也是——组件库里除了组件本身还有配套的自定义指令和样式，把它们统一放进 install 里，一条命令装好整套，这是插件形态最自然的用法。埋点场景同样适合：装完之后既有 `$track` 这样的全局方法，也有 `v-track` 这样的指令，能自动接上路由变化和点击上报。
+
+三，什么时候不该写插件。只有一两个页面用到就直接 import；业务组件一律直接 import 并配合路由懒加载；纯工具函数根本不需要安装仪式。全局注册的代价是真实的：命名空间会被污染——两个库都注册同名组件时不会互相警告，后加载的直接覆盖先加载的；全量安装还会牺牲 tree-shaking，组件库全量 app.use 会把所有组件打进产物，现代做法是配合 unplugin-vue-components 的 resolver 按需引入，插件只是其中的可选一层。
+
+四，全局属性的坑。`app.config.globalProperties.$http = http` 在选项式里用 `this.$http` 访问很方便，但在 `<script setup>` 里拿不到，得通过 `getCurrentInstance().appContext.config.globalProperties` 绕一道；而且 TypeScript 完全不知道它的存在，必须自己写 `declare module 'vue'` 补类型。这类方案的维护成本随着使用点数量线性上升，是全局属性方案最大的隐形成本。同理 `app.mixin` 是 Vue 3 里唯一还值得使用 mixin 的地方，但它同样有来源不可读的问题，只适合统一埋点这种与业务无关的横切逻辑。
+
+五，选型判据：能不全局就不全局，先问一句「这个能力是不是只服务于少数页面」。需要「一条命令装好整套」的时候用插件；只需要几个组件时直接 import 组件而跳过插件反而更干净。判断插件该不该存在的标准是：它是否提供了跨应用的、一次性的、全局的能力接入。
+
+**面试官追问**
+- app.use 内部做了哪几件事？为什么同一个插件重复 use 只生效一次，SSR 里却要每个 app 各装一次？
+- 全局组件注册和全局属性挂载各自会带来什么问题？为什么按需引入的 resolver 更常用？
+- 组件库同时提供插件和按需引入两种方式，两者冲突吗？什么团队该选哪种？
+
+---
+
+> 本章部分题干参考自 [febobo/web-interview](https://github.com/febobo/web-interview)（JS每日一题 社群维护的前端面试题库，其声明允许注明出处后转载）；答案、追问与取舍分析为本库原创重写。
+
+---
+

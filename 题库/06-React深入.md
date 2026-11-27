@@ -845,3 +845,268 @@ it('用户可以用键盘完成搜索', async () => {
 - 一个可访问的表单，在 DOM 结构上必须满足哪几条最小要求？
 
 ---
+
+### Q06-025. 类组件和函数组件到底差在哪？React 19 之后还需要类组件吗？
+
+**考察点**：类组件与函数组件差异，生命周期映射关系，错误边界，getDerivedStateFromProps，实例 ref，React 19 下类组件的处境
+
+**参考答案**
+
+先给结论：日常业务代码一律用函数组件。类组件在当前稳定版本（React 19.2）里没有被废弃、官方仍支持和修复，但价值已经收缩到三个不可替代的能力——错误边界、指向组件实例的 ref、以及渲染期从 props 派生状态的 getDerivedStateFromProps，其余都有 Hooks 等价物。所以「还需要类组件吗」的诚实答案是：需要，但只在这三种场景主动写；其余场景看到类组件，那是历史遗留，不是推荐写法。
+
+机制差异在于：函数组件是普通函数，每次渲染被调用一次，返回一份 React 元素描述，没有实例、没有 this，生命周期靠 Hooks 表达；类组件是 ES class 的实例，实例在整个挂载期存活，React 把 state 挂在实例上、通过 `this.setState` 触发更新。这套对应关系要能当场列出来：constructor 对应 `useState` 的初始值与 `useRef`；componentDidMount 对应 `useEffect(fn, [])`；componentDidUpdate 对应 `useEffect(fn, [deps])`；componentWillUnmount 对应 effect 的清理函数；shouldComponentUpdate 对应 `React.memo`；getSnapshotBeforeUpdate 对应 `useLayoutEffect` 里读 DOM 的那一步；static contextType 对应 `useContext`。而 componentDidCatch 与 getDerivedStateFromError 没有 Hooks 对应物——**错误边界目前只能用类组件实现**，官方文档至今标注这是类组件专属能力。
+
+类组件真正不可替代的就是三件事。一是错误边界：渲染期抛出的错误只会被最近的上层边界接住，函数组件无法自己兜住自己子树的渲染错误，这是「用一个类组件包住一片功能区」的唯一合理理由。二是实例 ref：`useRef` 拿到的是 DOM 节点或自己往里塞东西的可变容器，拿不到实例、调不到实例方法；类组件的 ref 指向实例，可以直接 `ref.current.doSomething()`。这里有个 React 19 的变化要说准：React 19 起 `ref` 可以作为普通 prop 传给函数组件，`forwardRef` 不再是必需、官方也说明它将来会被废弃，但项目若还要兼容 React 18 或要包装类组件，仍得保留它。三是渲染期派生状态：getDerivedStateFromProps 能在渲染期间根据新 props 计算 state，Hooks 没有等价物；官方推荐「完全受控」或「渲染期调整 state」（用 prevProps ref 比对后 setState）两个替代，但都不如它简洁，这正是它留到今天的原因。
+
+React 19 之后的位置可以从两个方向看。往上，它没被废弃，官方明确表示会继续支持。往新特性，方向全在另一边：`useEffectEvent`、`use`、`useOptimistic`、`<Activity>`、Server Components、React Compiler 的编译期自动 memoization 全都只面向函数组件，类组件既吃不到 Compiler 的优化也无法参与 RSC；生态也在单向收敛，UI、表单、查询库基本都是 Hooks 形态，类组件越来越难与之组合。
+
+选型判据：新业务组件用函数组件；要兜住子树渲染错误，就写一个错误边界类组件包住它；要命令式句柄（聚焦、滚动）用 `useImperativeHandle`；确需渲染期派生状态又不愿把状态提到父层，用 getDerivedStateFromProps；遗留类组件保持原样，别为「统一风格」重写——收益接近零、回归风险却很高。
+
+坑要说清几个：错误边界只捕获渲染期和生命周期里的同步错误，捕获不到事件处理器、异步回调、SSR 阶段的异常，也捕获不到它自己内部抛出的错，所以边界要分层；`this.setState` 异步批处理，componentDidUpdate 里读 `this.state` 拿到的是旧值；类组件里不能用 Hooks；componentWillMount、componentWillReceiveProps 早已移除。
+
+```tsx
+// 错误边界：目前只能用类组件实现
+import { Component, type ErrorInfo, type ReactNode } from 'react';
+
+interface Props {
+  children: ReactNode;
+  fallback?: (error: Error) => ReactNode;
+}
+interface State {
+  error: Error | null;
+}
+
+class ErrorBoundary extends Component<Props, State> {
+  state: State = { error: null };
+
+  static getDerivedStateFromError(error: Error): State {
+    return { error };                                  // 渲染期兜底，展示 fallback
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('render error', error, info.componentStack);   // 上报
+  }
+
+  render() {
+    if (this.state.error) {
+      return this.props.fallback?.(this.state.error) ?? <p>页面出错了</p>;
+    }
+    return this.props.children;
+  }
+}
+```
+
+**面试官追问**
+- 类组件的 setState 为什么是异步批处理的，这和函数组件里 setState 的语义差别到底在哪？
+- React 19 允许 ref 作为 prop 传给函数组件之后，forwardRef 还剩哪些必须使用的场景？
+- 什么情况下 getDerivedStateFromProps 属于过度设计，应该改成受控组件？
+
+---
+
+### Q06-026. 高阶组件（HOC）是什么？它解决了什么问题，又有哪些坑？
+
+**考察点**：高阶组件定义，横切关注点复用，静态属性与 ref 透传，displayName，组合优于包装，custom hook 替代方案，React Compiler 的影响
+
+**参考答案**
+
+先给结论：HOC 就是一个「接收组件、返回新组件」的函数，本质是函数组合——它不修改原组件，而是包一层，返回一个渲染时调用原组件、同时注入额外 props 或行为的新组件。它诞生于类组件时代，用来把与业务无关的横切逻辑（日志、埋点、权限、样式注入、缓存）从组件里抽出来复用。今天它仍是合法手段，但地位已被「组合 + custom hook」取代；React Compiler 之后，连它最主要的历史价值——包一层 memo 跳过渲染——也基本失效了。
+
+为什么会出现：React 早期没有 Hooks，也没有可用的 mixin（mixin 虽存在过，但官方不推荐并最终放弃，它隐式把行为注入类、依赖顺序脆弱、来源难追）。那时跨组件复用只有继承（耦合强、单一继承）和复制粘贴两条路，HOC 是第三种答案：把横切逻辑收敛到一处，被复用的组件完全不知道自己被增强了。这既是它流行的原因，也是它今天只剩边缘地位的原因。
+
+原理上容易漏掉一点：HOC 返回的是一个组件，逻辑跑在包装组件里，它的 state 和 Hooks 属于包装组件——`withXxx(Component)` 里的 `useEffect` 在包装组件挂载时执行、卸载时清理，不是内层组件的生命周期。反过来说，若 HOC 注入一个每次渲染新建的对象，内层每次都拿到新引用，memo 全部失效。
+
+坑按严重程度排。**静态属性丢失**：被包装组件的 `static` 成员、propTypes、defaultProps 不会自动传出去，需要 hoist-non-react-statics 这类库手动搬运。**ref 转发**：函数组件没有实例，要靠 `forwardRef`；多层 HOC 叠加时 ref 必须逐层转发，断一层就静默失效（React 19 起 ref 可直接作 prop 传入，老写法迁移时要统一）。**displayName**：不手动设置，DevTools 里就是包装函数名或 Unknown，叠加几层就没法调试。此外 HOC 的调用必须放在模块顶层，写在 render 里每次渲染都产生新的组件类型，整棵子树被卸载重挂、状态全丢；注入 props 与外部传入 props 的优先级也要明确，通常外部优先，否则调用方无法覆盖。
+
+现代替代方案有三条，按优先级选。第一是 **custom hook**：把逻辑抽成 hook 由调用方自己组合，不增加组件层级、不影响 ref 与静态属性、DevTools 干净、没有 props 覆盖的歧义，是目前首选。第二是**组合优于包装**：复用的是「渲染结构」而非「逻辑」时，把内容通过 children 或 render prop 传进去，让被包装组件保持纯净；但 render prop 每次渲染都会产生新函数，子组件失去 memo 能力，这是它后来被 custom hook 取代的原因。第三是 React Compiler：它能在编译期自动插入 memoization、让依赖引用保持稳定，HOC 最常见的两个用途——「包一层 memo 以跳过渲染」和「包一层 useMemo 以稳定引用」——不再需要手写，HOC 的性能叙事随之瓦解。
+
+选型判据：给第三方组件做增强且对方没有 hook 版本、需要在不改动被包装组件源码的前提下注入 props（i18n、主题、权限）、需要在路由或页面级别做统一门禁与埋点注入时用 HOC，这是它现在最站得住的场景。反过来，只想抽一段可复用逻辑就写 custom hook；只想复用一段 UI 结构就写普通子组件；只想「加个缓存」直接用现成的查询库。判断很简单：去掉这层包装、改为在组件内部调用一个 hook，业务代码会不会更短更清楚？会，就该用 hook。
+
+```tsx
+import { useRef, type ComponentType } from 'react';
+
+type Injected = { track: (event: string) => void };
+
+// HOC：注入埋点能力，并保留被包装组件的名字
+export function withTracking<P extends object>(
+  Component: ComponentType<P & Injected>
+): ComponentType<Omit<P, keyof Injected>> {
+  function WithTracking(props: Omit<P, keyof Injected>) {
+    const seq = useRef(0);                       // 状态属于包装组件，不是内层组件
+    const track = (event: string) => {
+      seq.current += 1;
+      console.log('[track]', event, seq.current);
+    };
+    return <Component {...(props as P)} track={track} />;
+  }
+  WithTracking.displayName = `withTracking(${Component.displayName || Component.name || 'Anonymous'})`;
+  return WithTracking;
+}
+
+// 等价的 custom hook 写法：没有额外层级，没有 ref 与静态属性问题
+export function useTracking() {
+  const seq = useRef(0);
+  return (event: string) => {
+    seq.current += 1;
+    console.log('[track]', event, seq.current);
+  };
+}
+```
+
+上面这个 HOC 的 `track` 每次渲染都是新函数，内层组件即使包了 `React.memo` 也会每次重渲染；要么把它 `useCallback` 稳定住，要么改用 hook 方案由调用方自己 `useCallback`。
+
+**面试官追问**
+- 为什么 HOC 包装出来的组件上的 `React.memo` 常常会失效？
+- hoist-non-react-statics 到底要搬运哪些属性？哪些绝对不能搬？
+- React Compiler 自动 memo 之后，HOC 还剩哪些不可替代的价值？
+
+---
+
+### Q06-027. React 里组件之间有哪些通信方式？各自适合什么场景？
+
+**考察点**：props 透传，state 提升，Context，ref 命令式句柄，外部 store 订阅，事件订阅，URL 作为状态，通信方式选型判据
+
+**参考答案**
+
+先给结论：组件通信没有「最好的方式」，只有一条选型主线——按耦合半径从近到远排：越近用越轻越显式的机制，越远越要把状态放到组件树之外（URL 或 store），让传递路径不经过中间组件。
+
+第一层是 **props 透传**：显式、可测、没有魔法，代价是「祖父给孙辈传值」就出现 props drilling，中间层被迫变成纯管道；适用一到两层、路径明确时，别过度设计。第二层是 **state 提升**：共享状态放到最近的共同祖先，由祖先持有并通过 props 分发；代价是共同祖先的层级会随组件树演进上移，祖先自身一旦高频更新就带着所有子分支重渲染，组件也被绑死在具体祖先结构上；适用表单、面板、标签页这类有天然共同祖先的场景。第三层是 **ref 命令式句柄**：`useImperativeHandle` 或类组件实例 ref，父组件拿到句柄去调聚焦、滚动、展开；特点是不传数据只传操作能力，但绕开了数据流、时序脆弱、可读性差，只适合命令式、一次性、与渲染结果无关的交互。第四层是 **Context**：跨层传递一份依赖（主题、语言、当前用户、表单实例）；优点是调用方不用知道中间隔了几层，缺点有两个，一是**性能陷阱**——value 一变所有消费者都重渲染，而且这个重渲染是穿透式的，中间层 `memo` 拦不住，因为消费者订阅的是 context 而不是 prop，二是**隐式依赖**——组件读了哪个 context 只能靠约定和文档得知；补救手段是按更新频率拆成多个 context、value 用 `useMemo` 稳定、消费者组件自身 memo，或者把高频变化的部分挪到外部 store。第五层是**外部 store**（Zustand、Redux Toolkit、自研订阅配 `useSyncExternalStore`）：应用级的可写共享状态，用选择器做到「谁关心谁重渲染」；代价是多一套心智模型与依赖，追踪一次更新的来源比 props 链路费劲；适用跨模块、跨路由、跨层级的状态。第六层是**事件订阅**（EventEmitter、自定义事件、浏览器 CustomEvent）：跨框架、跨微前端、跨 DOM 树；代价是完全隐式、时序不确定、调试只能靠日志；适用插件系统与埋点这类解耦优先于可读性的场景。第七层是**URL 作为状态**（path、query、hash）：可分享、可刷新、可前进后退的状态一律放 URL；边界是敏感信息、大体积临时状态、复杂对象都不适合序列化进地址栏。最后是跨服务端边界那一类（Server Components 的 props、Server Actions），只适用于服务端渲染场景。
+
+选型判据一句话：**一层用 props；有共同祖先且低频用 state 提升；跨层只读依赖用 Context；应用级可写状态用外部 store；需要分享和后退用 URL；命令式动作用 ref；跨系统边界才用事件订阅。** 反模式同样明确：把每秒都变的进度塞进 Context；用 Context 承担全应用状态管理，它会变成隐式全局变量，重构时没人知道谁在写；用事件订阅传业务数据，把数据流变成事件流，追踪成本极高；把所有状态塞 URL，地址栏会变成数据库，页面一长就不可用。
+
+```tsx
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+
+const ThemeCtx = createContext<'light' | 'dark'>('light');
+const CartCountCtx = createContext(0);
+
+// 关键：按更新频率拆成两个 context，避免高频值拖垮低频消费者
+function AppProvider({ children }: { children: ReactNode }) {
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [cartCount, setCartCount] = useState(0);
+
+  const themeValue = useMemo(() => theme, [theme]);
+  const cartValue = useMemo(() => cartCount, [cartCount]);
+
+  return (
+    <ThemeCtx.Provider value={themeValue}>
+      <CartCountCtx.Provider value={cartValue}>{children}</CartCountCtx.Provider>
+    </ThemeCtx.Provider>
+  );
+}
+
+function useTheme() {
+  return useContext(ThemeCtx);
+}
+
+function useCartCount() {
+  return useContext(CartCountCtx);
+}
+```
+
+**面试官追问**
+- 为什么 Context 引起的消费者重渲染无法用 `React.memo` 在中间层拦下来？
+- 什么情况下你会选择把状态放进 URL，而不是放进 store？
+- 「Context 能穿透多层」这句话为什么既是优点也是陷阱？
+
+---
+
+### Q06-028. immutable（不可变更新）在 React 里到底怎么用？为什么这么重要？
+
+**考察点**：引用相等与 Object.is，状态不可变约束，展开运算符，immer 与结构共享，Proxy 适用边界，数组原地修改的坑
+
+**参考答案**
+
+先给结论：React 判断「状态变没变」用的是引用相等（内部是 `Object.is`）。所以 immutable 在 React 里的准确含义不是「数据不能改」，而是「**改动时必须产生新的引用，旧引用指向的内容保持不变**」。写错了通常不报错，只会「不更新」或者「在某个无关的时刻突然更新」，属于最难查的一类 bug。
+
+为什么必须这样，有四层原因。其一，bail-out 机制：`setState(next)` 时 React 比较新旧值，`Object.is` 为真就直接跳过这次更新，组件根本不重新渲染，DOM 也就不会变。其二，`React.memo`、shouldComponentUpdate 以及 React Compiler 自动插入的 memoization，全都建立在「props 引用相同即视为未变」这个前提上；状态如果原地改，引用永远相同，memo 等于没开。其三，并发渲染的正确性：React 要求渲染阶段是纯函数、读到自洽的旧树，组件在渲染期间直接改 state 对象会污染正在显示的那棵树，下一次渲染看到被改脏的数据，表现为莫名其妙的串数据。其四，调试与时间旅行：Redux DevTools 的时间旅行、Immer 的结构共享，都靠「旧快照永不变形」才成立。
+
+三种主流写法。第一种**手写展开**，零依赖、性能可预测、意图最清楚：一层用 `{ ...state, name: 'x' }`，数组追加用 `[...list, item]`，数组更新用 `list.map(x => x.id === id ? { ...x, done: true } : x)`；缺点是深层嵌套要一层层展开，漏掉某一层的拷贝就是静默失效。第二种是 **Immer**：`produce(base, draft => { draft.user.profile.name = 'Ada' })` 返回一个结构共享的新对象，你能在 draft 上像可变对象一样随便改，深嵌套表单与树形结构写起来很顺手；代价有三条，别只说「它更快」——每次 produce 都要创建 Proxy 并做结构共享，有真实开销，表单里每次按键全量 produce 一个大对象就是热路径；Immer 默认开启 auto-freeze，会把你传进去的 base 对象冻结，之后再对它做可变操作会静默失败或抛错；Immer 只适用于 plain object 与数组这类可代理对象，DOM 节点、class 实例、第三方可变对象放进 state 后用 Immer 处理会出怪问题，而这些东西本来就不该进 state。第三种是**结构共享数据结构**（Immutable.js 这类持久化结构），Immer 内部用的就是「结构共享加 Proxy」的思路，适合超大列表与深层树，配合 patch 可以只把差异传给服务端。
+
+坑的清单要背下来。最经典的是**直接改数组长度**：`state.items.length = 0` 后 `setItems(state.items)`，引用没变，React 认为什么都没发生，界面保持旧样，但数据已经被改了，于是下一次任何无关的 setState 会让界面突然显示被改过的数据，这种「幽灵状态」极难排查；同类的还有 push、splice、`arr[i] = x` 原地改元素，以及改嵌套对象后传同一个引用。另外几个常见错法：只拷贝了顶层忘了嵌套层；把 Immer 的 draft 泄漏出去（传给子组件保存、在异步回调里再用，函数结束后 draft 即失效）；在渲染阶段直接改 state 对象违反纯函数约束；把 `useMemo` 当成 immutable 的替代品——memo 只稳定引用，不会帮你生成新的 state 对象。
+
+选型判据：状态只有一两层浅结构，用手写展开，最快最直白；状态深（多步表单、嵌套配置、树），Immer 值得引入，或用 reducer 把更新收敛成领域函数；超大列表或深层树且更新频繁，用结构共享库或 patch 机制，避免每次全量拷贝；热路径（每次按键、拖拽）不要用 Immer 全量 produce，改成细粒度 reducer 或局部状态。与 React Compiler 的关系也要讲一句：Compiler 会在编译期自动 memo 依赖，也专门识别 Immer 的 `produce`，但「状态更新要产生新值」这条铁律与 Compiler 无关——它不会帮你把一个被原地修改的对象变成新的。
+
+```tsx
+// ❌ 直接改长度：引用未变，React 认为状态没变化 → 界面不更新，数据却已改
+items.length = 0;
+setItems(items);
+
+// ❌ 改了嵌套对象却传同一个引用
+state.user.profile.name = 'Ada';
+setState(state);
+
+// ✅ 手写展开：一层
+setItems([...items]);
+setState({ ...state, count: state.count + 1 });
+
+// ✅ 手写展开：数组里更新某一项
+setItems(items.map(it => (it.id === id ? { ...it, done: true } : it)));
+
+// ✅ Immer：深层嵌套
+import { produce } from 'immer';
+const next = produce(form, draft => {
+  draft.user.profile.name = 'Ada';
+  draft.tags.push('react');
+});
+setForm(next);
+```
+
+**面试官追问**
+- 为什么 Immer 生成的 state 一定能通过 `Object.is` 比较，而手写 `{ ...state }` 不一定？
+- Immer 的 auto-freeze 冻结了传入的 base 对象，会在什么场景引发难以定位的问题？
+- React Compiler 自动 memo 之后，手写 immutable 更新还需要坚持吗？
+
+---
+
+### Q06-029. React Router 有哪几种模式？它们的实现原理和取舍是什么？
+
+**考察点**：BrowserRouter，HashRouter，MemoryRouter，history 抽象与 popstate，数据路由 loader/action，服务端渲染静态路由
+
+**参考答案**
+
+先给结论：React Router 的内核只有一件事——把 URL 变成一棵可渲染的路由树，并把交互写回 URL。所谓不同模式，只是三个变量的不同取值：URL 存在哪（浏览器地址栏还是内存）、历史栈存在哪（浏览器 history 还是内存）、渲染发生在哪（浏览器还是服务端）。
+
+浏览器环境里的三种路由器。**BrowserRouter** 基于 HTML5 History API，URL 干净（`/users/1`），是绝大多数应用的默认选择；代价是与服务器耦合——服务器必须把所有前端路由 fallback 到入口 HTML，否则用户直接访问 `/users/1` 或刷新页面就是 404，部署到子路径还要正确设置 basename。**HashRouter** 把路由放在 `#` 后面（`/app#/users/1`），hash 变化不发请求，静态托管（对象存储、CDN、GitHub Pages 这类没有 rewrite 能力的托管）零配置可用；代价是 SEO 很差、hash 后面的路径通常不会被分析工具采集、部分服务器与代理对 fragment 的处理不一致、分享链接必须带 hash。**MemoryRouter** 完全不碰浏览器的 URL 和 history，路由历史只存在内存对象里，地址栏始终不变，它是为服务端渲染、组件测试、非浏览器环境准备的。判据很清晰：有后端、能配置 rewrite 用 BrowserRouter；纯静态托管且没有 rewrite 能力用 HashRouter；SSR、Storybook、单测、非浏览器环境用 MemoryRouter。
+
+实现原理分三层。第一层是 history 抽象：内部有 createBrowserHistory、createHashHistory、createMemoryHistory 三个工厂，产出同一套接口的对象（push / replace / go / back / forward / location / listen），差别只在底层读写的是 `window.history`、`location.hash` 还是内存数组。第二层是双向同步：`pushState` 和 `replaceState` **不会**触发 popstate，所以程序化跳转时由 history 对象自己更新内部 location 并通知所有 listen 回调；用户点前进或后退时 popstate 触发，history 监听到它、把新的 location 推给订阅者，Router 收到后 setState 重新解析；HashRouter 监听的是 hashchange。理解「popstate 只管前进后退、不管 pushState」这一点，就能解释绝大多数「手动改地址栏后组件没反应」「连续 push 之后后退步数不对」的问题。第三层是路由匹配：Router 把 `<Route>` 声明编译成一棵带分支的匹配树，用 pathname 逐段匹配，`:param` 提取动态段，`*` 兜底，匹配结果决定渲染哪个元素以及嵌套路由的 `<Outlet />` 内容。
+
+第四层是数据路由（loader / action），这是近年的主线演进。传统做法是在组件里 `useEffect` 发请求、数据回来再 setState，于是有瀑布请求、竞态、闪烁；数据路由把取数提前到「导航期间」：路由匹配时先执行 loader，拿数据期间渲染 pending 或 fallback，数据就绪后再渲染真正的路由；action 负责表单提交这类写操作，配套 useNavigation、useFetcher、useLoaderData 消费。取舍是数据与路由声明绑定、嵌套关系清晰，但缓存与失效策略要自己管；判据是页面级数据加提交加 pending/错误态这一整类需求，数据路由非常合适，高频细粒度跨页面复用的数据则用专门的查询库。
+
+SSR 的坑必须讲，这是实际项目里最容易踩的：服务端没有 `window` 和 history，直接用 BrowserRouter 会报错或渲染不出路由。标准做法是服务端用静态路由（StaticRouter）并把当前请求的 URL 作为初始位置传进去，客户端再用 BrowserRouter 接管并 hydration：
+
+```tsx
+// 服务端
+import { renderToString } from 'react-dom/server';
+import { StaticRouter } from 'react-router-dom/server';
+
+const html = renderToString(
+  <StaticRouter location={req.url}>
+    <App />
+  </StaticRouter>
+);
+
+// 客户端
+import { hydrateRoot } from 'react-dom/client';
+import { BrowserRouter } from 'react-router-dom';
+
+hydrateRoot(
+  document.getElementById('root')!,
+  <BrowserRouter>
+    <App />
+  </BrowserRouter>
+);
+```
+
+同一段逻辑要在两端解析出**同一个路由**，否则会出现 hydration 不匹配的报错。另外如果项目已经用了自带路由的框架（如 Next.js 的 App Router），就不要在其上再叠一层 React Router——两套路由各管一段路径，是路由冲突和 hydration 报错的常见来源。
+
+**面试官追问**
+- 为什么 `pushState` 不会触发 `popstate`？这会导致哪些具体的路由 bug？
+- SSR 时服务端与客户端必须解析出同一个路由，不匹配会出现什么现象？
+- 什么时候你会选 HashRouter，而不是给服务器配一条 rewrite 规则？
+
+---
+
+> 本章部分题干参考自 [febobo/web-interview](https://github.com/febobo/web-interview)（JS每日一题 社群维护的前端面试题库，其声明允许注明出处后转载）；答案、追问与取舍分析为本库原创重写。
+
+---
+

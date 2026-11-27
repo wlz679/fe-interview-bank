@@ -19,18 +19,23 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BANK_DIR = join(ROOT, "题库");
 
 const EXPECT = {
-  "01-JavaScript语言核心.md": 22,
+  "01-JavaScript语言核心.md": 28,
   "02-TypeScript类型系统.md": 20,
-  "03-浏览器原理与Web平台.md": 22,
+  "03-浏览器原理与Web平台.md": 25,
   "04-性能优化与可观测性.md": 22,
-  "05-构建与工程化.md": 20,
-  "06-React深入.md": 24,
-  "07-Vue深入.md": 22,
+  "05-构建与工程化.md": 25,
+  "06-React深入.md": 29,
+  "07-Vue深入.md": 27,
   "08-前端架构设计.md": 20,
-  "09-Node-BFF与服务端协作.md": 18,
-  "10-跨端与桌面端.md": 16,
+  "09-Node-BFF与服务端协作.md": 23,
+  "10-跨端与桌面端.md": 19,
   "11-AI应用前端工程.md": 28,
-  "12-协作-故障-面试实战.md": 20,
+  "12-协作-故障-面试实战.md": 23,
+  "13-CSS与样式工程.md": 22,
+  "14-网络协议与HTTP.md": 20,
+  "15-算法与数据结构.md": 20,
+  "16-设计模式与面向对象.md": 12,
+  "17-Git与研发协作.md": 12,
 };
 
 const PLACEHOLDER = /(TBD|TODO|FIXME|XXX|待补充|待完善|同上|\(略\)|（略）|待定|\.\.\.\s*$)/gm;

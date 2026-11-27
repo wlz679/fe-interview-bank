@@ -829,4 +829,242 @@ function switchTab(next) {
 - 怎么验证 preload 是真的生效了而不是被浏览器丢弃？
 - prefetch 在移动端上有什么不同表现？
 
+### Q03-023. DOM 常用操作有哪些？为什么读写分离和批量操作比"少用 API"更重要？
+
+**考察点**：DOM 读写分离、强制同步布局、DocumentFragment、批量插入、布局属性缓存、事件委托、innerHTML 与 XSS
+
+**参考答案**
+
+结论先给：DOM 操作真正贵的地方不在"用哪个 API"，而在于**代码有没有逼浏览器在写操作的间隙里同步算布局**。一次 DOM 调用本身是微秒级的，但只要一次几何属性的读取插在两次写之间，浏览器就必须立刻结算掉挂起的样式与布局，代价从"一次"放大成"每个元素一次"。
+
+DOM API 按代价可以分三档。第一档是查询与遍历：`getElementById` 最快；`querySelector`/`querySelectorAll` 走选择器引擎并返回静态 NodeList；`getElementsByClassName` 返回的却是 live 的 HTMLCollection——这个差异是典型的坑，live 集合的 `length` 会随 DOM 变化实时更新，缓存引用后继续用会读到意料之外的结果。第二档是属性与类名写入：`classList`、`dataset`、`style` 只做样式失效标记，代价被推迟到渲染阶段统一结算。第三档是结构变更：创建、插入、删除节点会触发重排或重绘，是循环里最容易失控的一类。
+
+常用操作按用途归口：查询用 `querySelector` 配 `closest` 找祖先、用 `matches` 做条件判断；创建用 `createElement` 与 `createDocumentFragment`；插入替换用 `append`/`prepend`/`before`/`after`/`replaceWith`，批量字符串插入用 `insertAdjacentHTML`；删除用 `remove`，整块清空用 `replaceChildren`；读写文本优先 `textContent`，它不解析 HTML、不触发布局，`innerHTML` 会重新解析 HTML 并销毁旧节点及其上挂的事件监听，`innerText` 读的是渲染后的可见文本，读取它反而会强制一次布局。
+
+**读写分离**是核心。渲染流水线把"样式失效"和"布局计算"拆成两个阶段：写操作只做失效标记，可以攒到渲染前一起算；读操作必须拿到当前最终几何值，如果此时还有未结算的写，浏览器只能先结算再回答。
+
+**为什么在循环里读 `offsetTop` 会触发强制同步布局**：`offsetTop` 的语义是"元素相对定位父元素边框的顶部距离"，这个值只存在于布局结果里，不存在于样式声明里。上一轮刚写的 `style.top` 已经让布局失效，此刻读 `offsetTop`，浏览器没有别的办法，只能立刻重算布局。于是循环 N 次、页面 M 个元素，代价是 N×M 量级的全文档布局，而不是一次。现象是主线程被布局计算占满、滚动掉帧，在 Performance 面板上表现为紫色 Layout 条带密集插在黄色 Recalc Style 之间。
+
+修法三条按优先级排：两段式——先在循环外把所有要测的值一次性读完存进数组，再开第二个循环统一写，写操作只做失效标记，渲染前结算一次；把测量挪进 `requestAnimationFrame` 回调，此时上一帧布局已提交，读到的值稳定，配合 `transform` 位移就不触发重排；切 class 而不是逐条写 `style`，把 N 次样式失效合并成 1 次。
+
+**批量操作**的核心工具是 DocumentFragment。它是内存中的离屏容器，在 fragment 上 `append` 的节点不进入文档树、不触发重排，全部构建完再一次性挂到真实节点上，只产生一次插入和一次布局；批量删除同理，用 `replaceChildren()` 顶掉逐个 `removeChild` 更省。还有个反直觉但实用的点：构造大段结构化 HTML 时，一次性 `innerHTML` 赋值通常比逐个 `createElement` + `appendChild` 更快，因为解析器在 C++ 侧，省掉了大量跨 JS 边界调用——前提是内容完全可信、且不需要保留旧节点。
+
+**缓存布局属性**指的是 `offsetWidth`、`offsetTop`、`clientHeight`、`scrollHeight`、`getBoundingClientRect()` 这些值在同一次布局内不变，测一次存下来复用；真要跟随尺寸变化，用 `ResizeObserver` 接收通知，而不是在循环里反复测。
+
+边界与坑要点出来。DOM 操作不是"越少越好"而是"顺序要对"：事件用委托，一个监听器管住动态增删的子节点，从事件目标用 `closest` 往上找匹配祖先，比给每个子节点绑监听更省，也天然兼容列表复用。框架与原生 DOM 的边界同样要说清：Vue 和 React 的更新都基于数据驱动，绕过框架直接改 DOM，下一次 patch 会按虚拟 DOM 重新覆盖，手改内容会被冲掉——框架项目里正确做法是改数据，裸 DOM 只适合框架不管的孤立区域（第三方富文本、图表）。最后，`innerHTML` 插入的 `<script>` 不会执行，但 `<img src=x onerror="alert(1)">` 这类事件属性仍可能触发内联代码，把服务端数据塞进 `innerHTML` 是典型的 XSS 高危路径。
+
+选型判据：结构化、可信、大批量 → DocumentFragment 或一次性 `innerHTML`；需要保留节点引用、事件或局部状态 → DocumentFragment 逐个构建；单次少量、要精确控制 → 直接 DOM API；框架项目 → 优先改数据而不是改 DOM。
+
+```js
+// 反例：写后立刻读，每轮迭代都强制一次全文档布局
+for (const row of rows) {
+  row.style.height = row.offsetHeight * 2 + 'px'; // 写 → 布局失效
+  const top = row.offsetTop;                      // 读 → 必须立刻结算布局
+}
+
+// 正例 A：两段式，先批量读再批量写
+const heights = rows.map((r) => r.offsetHeight);   // 只结算一次布局
+rows.forEach((r, i) => {
+  r.style.height = heights[i] * 2 + 'px';          // 写只做失效标记
+});
+
+// 正例 B：DocumentFragment 批量插入，文档只被改动一次
+const frag = document.createDocumentFragment();
+for (const item of items) {
+  const li = document.createElement('li');
+  li.textContent = item.title;                    // 纯文本用 textContent
+  frag.appendChild(li);
+}
+list.replaceChildren(frag);
+
+// 正例 C：测量挪进 rAF，读到的是上一帧已提交的结果
+requestAnimationFrame(() => {
+  const h = box.offsetHeight;
+  box.style.transform = `translateY(${h}px)`;     // 只合成，不触发重排
+});
+```
+
+**面试官追问**
+
+- 除了 `offsetTop`，还有哪些 DOM 读取会意外触发强制同步布局？哪些不会？
+- DocumentFragment 里的节点什么时候真正进入文档树？它什么时候会引起一次重排？
+- 在 React 或 Vue 项目里直接操作 DOM 会发生什么，为什么框架会覆盖你的修改？
+
+---
+
+### Q03-024. 上拉加载和下拉刷新怎么实现？触底、误触、重复请求这些边界怎么处理？
+
+**考察点**：IntersectionObserver、scroll 节流、触底阈值、请求去重与乱序、加载中锁、失败重试、空数据、手势判定、overscroll-behavior
+
+**参考答案**
+
+结论先给：上拉加载（触底分页）推荐用 `IntersectionObserver` 观察一个哨兵元素，而不是监听 `scroll` 算距离；下拉刷新只能自己用 Touch/Pointer 事件实现手势判定。两者的难点都不在"怎么触发"，而在**状态机**：加载中锁、重复请求去重、乱序响应丢弃、失败可重试、到底状态终态化。
+
+**为什么 scroll 监听要节流而 IntersectionObserver 不用**：`scroll` 是主线程上的高频同步派发事件，一次滚动手势里能连续触发几十次，处理器又跑在主线程，处理器里再读 `scrollHeight`、`clientHeight` 这类几何属性，等于把布局计算塞进滚动热路径，主线程一忙就掉帧、滚动变卡，所以必须节流——而且节流要按帧对齐，用 `requestAnimationFrame` 每帧最多处理一次，并给监听器加 `{ passive: true }` 以免阻塞滚动。`IntersectionObserver` 完全不同：它由浏览器在渲染流水线的"更新渲染"阶段统一计算并批量投递回调，不在 scroll 事件的同步派发路径上，而且只在元素与根的交叉状态越过阈值时才回调，不随像素连续触发；回调执行时布局已是最新状态，读几何值不会额外引发强制同步布局。用 IO 的代价是"失去控制权"——拿不到精确滚动距离，也拿不到滚动方向，这些要靠额外记录 `scrollTop` 或哨兵位置来补。
+
+**触底阈值**要做成常量而不是精确等于零。IO 用 `rootMargin: '0px 0px 200px'` 提前一段距离就发起下一页，滚动流畅的用户不会看到"已经到底了还在转圈"的空白期；scroll 方案对应 `scrollHeight - scrollTop - clientHeight < 200`。阈值太小会频繁触发并浪费请求，太大会让用户先看到空白。提前量的代价是用户快速滚动时会请求用不上的数据，200~300px 是常见折中。
+
+**重复请求去重**和**加载中锁**是两件事，必须都做。锁是一次只允许一个请求在飞，用状态位或状态机 `idle | loading | error | noMore` 拦住并发进入；去重防的是"同一个页码被请求两次"，除了靠锁，还要靠**请求序号**：每次发请求记一个自增 token，响应回来先比对是否仍是最新，不是就丢弃。这一条防的是网络乱序——用户快速上滑再下滑，旧请求可能后到，不做序号校验，旧响应会覆盖新数据或造成列表重复。也可以用 `AbortController` 直接取消上一次请求，但取消只是释放资源，真正的正确性保障仍要靠序号校验，因为取消请求不代表响应一定不会到达。
+
+**请求失败重试**的正确语义是"不推进页码，重试同一页"。失败后把状态置为 `error` 并展示重试入口，用户点击时重新请求当前页，而不是跳过这页往下拉，否则数据会缺一段。IO 在这里有个容易忽略的行为：哨兵元素仍在视口内，但交叉状态没有变化，**IO 不会再次回调**，所以失败后必须由重试按钮显式调用加载函数，不能指望 IO 自己再触发。
+
+**空数据与不足一屏**是两件事。空数据是接口返回条数为零或总数用尽，此时必须进入 `noMore` 终态并停止一切加载尝试，否则会变成无限请求。不足一屏是内容装不满一屏：IO 方案天然能处理，哨兵仍在视口内、交叉状态不变，浏览器会在下一帧继续投递回调，于是自动加载下一页直到填满或到终态；scroll 方案则必须自己判断 `document.documentElement.scrollHeight <= window.innerHeight` 时主动触发一次加载，否则用户会停在一屏内容上、永远不触底。
+
+**误触下拉的手势判定**是下拉刷新最容易出问题的地方。要点三个：一是先判方向，`touchmove` 里比较纵向与横向位移，只有纵向明显大于横向且方向向下才进入"下拉"候选态，否则横向滑动的列表会被误判成下拉；二是要判滚动位置，只有 `scrollTop === 0` 时下拉才成立，否则用户在页中间随手一滑就触发刷新；三是设位移阈值，达到阈值才真正刷新，未达到要平滑回弹。另外要在 `touchstart` 记录起点、在 `touchend` 依据最终位移决定"刷新"还是"回弹"，不能只看 `touchmove` 中途的状态。还有一个平台层面的坑：iOS 的橡皮筋回弹是系统行为，前端无法用 `preventDefault` 拦掉原生下拉刷新，只能用 CSS `overscroll-behavior-y: contain` 关掉滚动容器的溢出行为，再用 `touch-action` 约束手势归属。
+
+选型判据：原生列表、元素数量可控 → IO 哨兵，代码最少、掉帧风险最低；需要精确控制加载时机或需要知道滚动方向 → scroll + rAF 节流，但必须加 `passive: true` 且不在处理器里做重活；内容行高不固定且条目上千 → 在分页之上再叠虚拟列表，否则 DOM 节点本身会成为新瓶颈；下拉刷新只在移动端有意义，桌面端不要为了统一而做。
+
+```js
+// 上拉加载：状态机 + 序号防乱序 + IO 哨兵
+const PAGE_SIZE = 20;
+let state = 'idle';        // idle | loading | error | noMore
+let page = 0;
+let seq = 0;
+
+async function loadMore() {
+  if (state === 'loading' || state === 'noMore') return;  // 加载中锁 + 终态拦截
+  state = 'loading';
+  const token = ++seq;
+  try {
+    const res = await fetch(`/api/list?page=${page + 1}&size=${PAGE_SIZE}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { items = [], total = 0 } = await res.json();
+    if (token !== seq) return;                              // 过期响应丢弃，防乱序覆盖
+    if (items.length === 0) { state = 'noMore'; renderEmpty(); return; }
+    page += 1;
+    appendItems(items);
+    state = page * PAGE_SIZE >= total ? 'noMore' : 'idle'; // 到底即终态
+  } catch (err) {
+    state = 'error';                                        // page 不推进，重试同一页
+    renderError(() => loadMore());                          // 手动重试，IO 不会自己再触发
+  }
+}
+
+const io = new IntersectionObserver(([entry]) => {
+  if (entry.isIntersecting) loadMore();
+}, { root: null, rootMargin: '0px 0px 200px', threshold: 0 });
+io.observe(document.querySelector('#sentinel'));
+```
+
+```js
+// 下拉刷新：方向判定 + 滚动位置判定 + 阈值回弹
+const MAX_PULL = 80;
+const TRIGGER = 40;
+let startY = 0, startX = 0, pulling = false, decided = false;
+
+scroller.addEventListener('touchstart', (e) => {
+  startY = e.touches[0].clientY;
+  startX = e.touches[0].clientX;
+  pulling = false;
+  decided = false;
+}, { passive: true });
+
+scroller.addEventListener('touchmove', (e) => {
+  const dy = e.touches[0].clientY - startY;
+  const dx = e.touches[0].clientX - startX;
+  if (!decided) {
+    if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return;     // 小位移先观望
+    decided = true;
+    pulling = dy > 0 && Math.abs(dy) > Math.abs(dx);        // 纵向占优且向下才算下拉
+  }
+  if (!pulling || scroller.scrollTop > 0) return;           // 已滚起来就不是下拉
+  const pull = Math.min(dy, MAX_PULL);
+  indicator.style.transition = 'none';
+  indicator.style.transform = `translateY(${pull}px)`;
+}, { passive: true });
+
+scroller.addEventListener('touchend', async () => {
+  if (!pulling) return;
+  pulling = false;
+  const pulled = parseFloat(/translateY\(([-\d.]+)px\)/.exec(indicator.style.transform)?.[1] ?? '0');
+  indicator.style.transition = 'transform .2s';
+  if (pulled >= TRIGGER) {
+    indicator.style.transform = `translateY(${TRIGGER}px)`;
+    await refresh();
+  } else {
+    indicator.style.transform = 'translateY(0)';
+  }
+});
+```
+
+**面试官追问**
+
+- `IntersectionObserver` 的回调为什么不会触发强制同步布局，它在流水线的哪个阶段被投递？
+- 请求返回乱序时，除了请求序号还有什么手段能保证列表顺序正确？
+- 用 IO 时如果接口失败，哨兵还在视口内，为什么它不会自动重试？你怎么补上这个缺口？
+
+---
+
+### Q03-025. 单点登录（SSO）是怎么实现的？前端到底承担哪些职责？
+
+**考察点**：OIDC 授权码流程、PKCE、state 防登录 CSRF、Cookie 跨域属性、第三方 Cookie 限制、BFF 会话、静默续期、登出、前端职责边界
+
+**参考答案**
+
+结论先给：**SSO 的实现主体在服务端和身份中心，前端只做两件事——发起登录跳转和携带凭据**。面试里最该先澄清的误解是"前端能不能自己实现登录"：不能。登录是身份认证问题，必须由服务端校验凭据、签发并管理会话或令牌，前端在 `localStorage` 里写一个 `userInfo`、或者自己签一个 JWT，都只是"前端认为用户已登录"，任何敏感接口仍要服务端独立校验令牌签名、有效期和权限范围。前端自造登录状态等于没做认证。
+
+先分清三个常被混用的词。SSO 是用户体验目标——用户在系统 A 登录一次，访问系统 B、C 不再重复输入；OAuth 2.0 是授权协议，解决"这个应用能访问我在那边的什么资源"；OIDC 是建立在 OAuth 之上的认证协议，用 `id_token` 把身份信息带给客户端。绝大多数 SSO 落地用的是 OIDC，而 OIDC 的规范流程是授权码流程加 PKCE。
+
+授权码流程的步骤是：前端把用户重定向到身份中心的授权端点，带上 `client_id`、`redirect_uri`、`scope`（含 `openid`）、`state` 和 PKCE 的 `code_challenge`；身份中心认证成功后带着 `code` 重定向回业务系统的回调页；回调页把 `code` 连同 `code_verifier` 交给后端换取令牌，再立刻用 `history.replaceState` 把 URL 里的 `code` 清掉——这一步不能省，否则授权码会泄漏到 Referer、浏览器历史和前端监控日志里。PKCE 用 `code_verifier` 与其哈希 `code_challenge` 绑定，保证即使授权码在重定向途中被截获也换不到令牌；`state` 用于防登录 CSRF，回调时必须比对，不一致直接拒绝。
+
+Cookie 的跨域属性是前端必须讲清的一层，因为它直接决定"凭据能不能被自动带上"。`Domain` 决定 Cookie 发往哪些域，设成父域可以让兄弟子域共享会话，但同时也让父域下所有子域都吃得到这份 Cookie，XSS 的影响面被放大；`Path` 限定路径。`SameSite` 决定跨站请求是否携带：`Lax` 是合理默认，允许顶级导航的 GET 带上、挡掉大多数跨站写请求；`Strict` 更严，但会导致从外部链接跳进来时第一次请求不带 Cookie，出现"登录态丢失"的怪现象；`None` 允许跨站携带，但必须同时是 `Secure`，且只对真正的跨站场景有意义。`HttpOnly` 让 JS 读不到会话 Cookie，`Secure` 强制只走 HTTPS。还需要知道 `credentials: 'include'` 才能让跨站 XHR 带上 Cookie，默认的 `same-origin` 不会。
+
+第三方 Cookie 的现状是这道题的时代感所在。Safari 早就通过智能防跟踪对第三方 Cookie 做了限制和分区，Firefox 的严格 Cookie 隔离实际上让第三方 Cookie 失去了原本的跨站语义，Chrome 则沿着隐私沙箱的方向推进第三方 Cookie 的弃用，同时提供用户侧的开关与新的替代 API；推进节奏一直在调整，但趋势已经明确：**不能把"依赖第三方 Cookie 维持会话"当作可靠假设**。这直接打掉了两个经典方案：一是跨域共享会话 Cookie，二是用隐藏 iframe 做静默续期——后者在严格分区下拿不到身份中心的会话，静默登录会静默失败。因此现在的工程取向是往回撤：能用同源后端会话就不要跨域；跨域场景改用 OIDC 授权码加 PKCE 的可见跳转，把续期做成后端会话续期而不是前端隐藏 iframe；第三方场景用隐私增强的联邦凭据这类新 API 作为方向，而不是硬扛分区。
+
+前端的具体职责可以列成七条：发起登录跳转并生成 `state` 与 PKCE 参数；处理回调页的 `code`、校验 `state`、清空 URL；决定令牌放哪——内存（最防 XSS，但刷新即丢，需要配合刷新令牌）、`localStorage`（XSS 可读）、`sessionStorage`（关标签页即失）、HttpOnly Cookie（JS 读不到但会被自动带上，换来的是 CSRF 风险，需要 `SameSite` 加 CSRF Token 配合）；携带凭据，即带上 Cookie 或 `Authorization` 头；处理令牌过期与 401，用一次性重定向重登并防止重定向循环；处理登出，前端清本地状态只是第一步，真正的登出要走身份中心的 `end_session` 端点销毁会话，多应用场景还需要 `front-channel` 或 `back-channel` 通知其他应用清状态，并处理多标签页之间的登出同步（`BroadcastChannel` 或 `storage` 事件）。
+
+**边界与坑**：跨子域共享 Cookie 时，父域 Cookie 会被所有子域共享，XSS 的爆炸半径变大；令牌放 `localStorage` 后任何 XSS 都能直接偷走令牌并以用户身份调用接口，放 HttpOnly Cookie 则要防 CSRF——这是一个此消彼长的权衡，没有两全；多应用登出常常只清了本应用的令牌，身份中心的会话还在，用户回来依然自动登录，表现为"登出后又进去了"；静默续期失败必须有可见跳转的降级路径，否则用户会遇到毫无提示的白屏。
+
+选型判据：同域多应用（`a.example.com`、`b.example.com`）→ 统一身份中心加父域共享会话 Cookie，最简单；纯前端 SPA 配自有后端 → 走 BFF 或后端会话，用 HttpOnly Cookie 同源携带，最稳也最省心；接入第三方 SaaS → OIDC 授权码加 PKCE，必要时用后端代理换令牌；跨完全不同的域做 SSO → 依赖身份中心加可见跳转续期，不要指望第三方 Cookie。什么时候都不该用：implicit flow、把 JWT 放 `localStorage` 再自造"已登录"标志、用前端 `localStorage` 跨应用共享登录态。
+
+```js
+// 发起授权码登录：state 防登录 CSRF，PKCE 防授权码被截获后盗用
+const state = crypto.randomUUID();
+const codeVerifier = crypto.randomUUID().replace(/-/g, '');
+sessionStorage.setItem('oidc_state', state);
+sessionStorage.setItem('oidc_verifier', codeVerifier);
+
+const url = new URL('https://idp.example.com/authorize');
+url.searchParams.set('response_type', 'code');
+url.searchParams.set('client_id', 'spa');
+url.searchParams.set('redirect_uri', `${location.origin}/callback`);
+url.searchParams.set('scope', 'openid profile');
+url.searchParams.set('state', state);
+url.searchParams.set('code_challenge', await sha256Base64Url(codeVerifier));
+url.searchParams.set('code_challenge_method', 'S256');
+location.href = url.toString();
+```
+
+```js
+// 回调页：校验 state → 换令牌 → 立刻清掉 URL 里的 code
+const params = new URLSearchParams(location.search);
+const code = params.get('code');
+if (!code || params.get('state') !== sessionStorage.getItem('oidc_state')) {
+  throw new Error('state 校验失败，拒绝该授权码');
+}
+history.replaceState(null, '', location.pathname); // 清掉 code，避免泄漏到 Referer 与日志
+
+// 用 code + verifier 换令牌走自己的后端，由后端持有会话 Cookie
+const res = await fetch('/api/session', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  credentials: 'include',
+  body: JSON.stringify({
+    code,
+    code_verifier: sessionStorage.getItem('oidc_verifier'),
+  }),
+});
+```
+
+**面试官追问**
+
+- `SameSite=Lax` 和 `Strict` 在"从外部链接跳进来"这个场景下分别会出现什么现象？
+- 令牌放 `localStorage` 和放 HttpOnly Cookie，XSS 与 CSRF 两个风险各自怎么变化？
+- 为什么隐藏 iframe 的静默续期在第三方 Cookie 受限后会静默失败，前端要怎么发现并降级？
+
+---
+
+> 本章部分题干参考自 [febobo/web-interview](https://github.com/febobo/web-interview)（JS每日一题 社群维护的前端面试题库，其声明允许注明出处后转载）；答案、追问与取舍分析为本库原创重写。
+
+---
 
