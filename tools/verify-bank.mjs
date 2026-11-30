@@ -7,16 +7,21 @@
  *   2. 每题三段结构齐全：考察点 / 参考答案 / 面试官追问
  *   3. 每题答案正文（剔除代码块）中文字符数 >= 450，且正文 + 代码块总长 >= 600
  *   4. 占位符扫描（TBD/TODO/待补充/同上/略/XXX/待定 等）
+ *      「同上」按「后接终止符」判定，兼顾「结论同上：」与「连同上下文」两类写法
  *   5. 空代码块 / 未闭合围栏 / BOM
  *   6. 事实基线外版本号扫描（React 20 等编造版本）
  *   7. 全库总题数
+ *   8. 追问要点契约：条数一一对应、中文 40~90 字（与内容规格一致）
+ *
+ * 可选环境变量：MCB_BANK_DIR=<题库目录>（默认仓库内 题库/），供 tools/test-gates.mjs 的
+ * 变异台子指向临时副本；指定后跳过「合并版题数」这一项（合并版属于仓库，不属于副本）。
  */
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const BANK_DIR = join(ROOT, "题库");
+const BANK_DIR = process.env.MCB_BANK_DIR ? resolve(process.env.MCB_BANK_DIR) : join(ROOT, "题库");
 
 const EXPECT = {
   "01-JavaScript语言核心.md": 28,
@@ -38,7 +43,13 @@ const EXPECT = {
   "17-Git与研发协作.md": 12,
 };
 
-const PLACEHOLDER = /(TBD|TODO|FIXME|XXX|待补充|待完善|同上|\(略\)|（略）|待定|\.\.\.\s*$)/gm;
+/* 「同上」占位符的判定：只看**后接**是不是终止符（行尾 / 标点 / 括号 / 冒号），
+   前接什么都行。
+   为什么不用「前后都要标点」：那会漏掉「结论同上：」这类写法（前一字是汉字「论」），
+   2026-11-30 第二轮独立复核实测踩到过——补前置字符集对它完全无效。
+   为什么后接终止符就够：正常词组里「同上」后面跟的是汉字（「连同上下文」「共同上报」
+   「同上表」「把同上代码」），不会被误伤。 */
+const PLACEHOLDER = /(TBD|TODO|FIXME|XXX|待补充|待完善|同上(?=$|[\s。；;、,，)）】\]"'（(【:：])|\(略\)|（略）|待定|\.\.\.\s*$)/gm;
 const BANNED_FACTS = [
   /React\s*20/, /React\s*21/,
   /Vue\s*3\.6\s*已(经)?(全量)?稳定/,
@@ -47,6 +58,8 @@ const BANNED_FACTS = [
 
 const MIN_ANSWER_CHARS = 450;  // 答案正文（剔除代码块）的中文字符下限
 const MIN_TOTAL = 600;        // 正文 + 代码块的总字符下限（约为全库总长中位数的一半）
+const MIN_PROBE_ANSWER_CN = 40; // 每条追问的要点最少中文字数（内容规格：40~90 字）
+const MAX_PROBE_ANSWER_CN = 90; // 每条追问的要点最多中文字数
 let total = 0;
 let problems = [];
 
@@ -92,6 +105,27 @@ for (const [file, expectN] of Object.entries(EXPECT)) {
       if (re.test(body)) problems.push(`[事实] ${b.id} 命中禁用表述 ${re}`);
     }
     if (/^\`\`\`[^\n]*\n(?:[ \t]*\n)*[ \t]*\`\`\`[ \t]*$/m.test(body)) problems.push(`[空代码块] ${b.id}`);
+
+    /* 追问要点：顶层 bullet 是追问，缩进 bullet 是该追问的要点，必须一一对应且非空 */
+    const probeLines = (body.split("**面试官追问**")[1] ?? "").split("\n");
+    let probeN = 0, ansN = 0, ansShort = 0, ansLong = 0, ansNoPrefix = 0;
+    for (const line of probeLines) {
+      if (/^[-*]\s+\S/.test(line)) { probeN++; continue; }
+      const sub = line.match(/^\s{2,}[-*]\s+(.+)$/);
+      if (sub) {
+        ansN++;
+        /* 「要点：」是格式标记，不算正文字数；缺前缀要报错 */
+        const ansBody = sub[1].replace(/^要点[:：]\s*/, "");
+        if (ansBody === sub[1]) ansNoPrefix++;
+        const cn = (ansBody.match(/[\u4e00-\u9fa5]/g) || []).length;
+        if (cn < MIN_PROBE_ANSWER_CN) ansShort++;
+        if (cn > MAX_PROBE_ANSWER_CN) ansLong++;
+      }
+    }
+    if (probeN !== ansN) problems.push(`[追问要点] ${b.id} 追问 ${probeN} 条、要点 ${ansN} 条，必须一一对应`);
+    if (ansNoPrefix) problems.push(`[追问要点] ${b.id} 有 ${ansNoPrefix} 条要点缺少「要点：」前缀`);
+    if (ansShort) problems.push(`[追问要点] ${b.id} 有 ${ansShort} 条要点中文不足 ${MIN_PROBE_ANSWER_CN} 字`);
+    if (ansLong) problems.push(`[追问要点] ${b.id} 有 ${ansLong} 条要点中文超过 ${MAX_PROBE_ANSWER_CN} 字`);
   });
 
   const fences = (raw.match(/\`\`\`/g) || []).length;
@@ -104,7 +138,9 @@ for (const [file, expectN] of Object.entries(EXPECT)) {
 }
 
 const merged = join(ROOT, "前端面试题库-全.md");
-if (existsSync(merged)) {
+if (process.env.MCB_BANK_DIR) {
+  console.log("（MCB_BANK_DIR 已指定，跳过合并版题数核对）");
+} else if (existsSync(merged)) {
   const raw = readFileSync(merged, "utf8");
   const n = (raw.match(/^###\s+Q\d{2}-\d{3}\.\s/gm) || []).length;
   if (n !== total) problems.push(`[合并版] 合并版题数 ${n} 与分章合计 ${total} 不一致`);

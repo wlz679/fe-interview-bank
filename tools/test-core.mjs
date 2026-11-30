@@ -216,3 +216,47 @@ test("18 下一章为空：step 原地不动且不切章；navState「下一题�
   const normal = C.reduce(C.reduce(C.reduce(C.initial(), { t: "chapter", id: "01" }, DATA), { t: "open", id: "Q01-002" }, DATA), { t: "step", d: 1 }, DATA);
   assert.deepEqual([normal.chapter, normal.qid, normal.pos], ["02", "Q02-001", 0]);
 });
+
+/* ---------- 追问要点（2026-11-30 追问答案补齐） ---------- */
+
+test("19 probeHtml：空/缺省返回空串；无要点只渲染问题；有要点渲染可展开结构", () => {
+  assert.equal(C.probeHtml([]), "");
+  assert.equal(C.probeHtml(null), "");
+  assert.equal(C.probeHtml(undefined), "");
+  const plain = C.probeHtml([{ q: "问题一？", a: "" }]);
+  assert.ok(plain.includes("问题一？"), "问题文本要在");
+  assert.equal(plain.includes("probe-a"), false, "没要点就不该有展开结构");
+  assert.equal(plain.includes("probe-q"), false);
+  const withA = C.probeHtml([{ q: "问题一？", a: "要点一。" }, { q: "问题二？", a: "" }]);
+  assert.equal((withA.match(/class="probe-a"/g) || []).length, 1);
+  assert.equal((withA.match(/class="probe-q"/g) || []).length, 1);
+  assert.ok(withA.includes('aria-expanded="false"'), "要点默认收起");
+  assert.ok(withA.includes("hidden"), "要点默认隐藏");
+  assert.ok(withA.includes("看要点"), "要有展开入口");
+  assert.ok(withA.includes("要点一。"), "要点文本要在");
+});
+
+test("20 probeHtml：兼容旧格式（字符串数组，内容补齐前的旧数据）", () => {
+  const html = C.probeHtml(["旧格式问题？"]);
+  assert.ok(html.includes("旧格式问题？"));
+  assert.equal(html.includes("probe-a"), false);
+});
+
+test("22 probeHtml：q/a 是上游已转义的 HTML，不做二次转义（<code> 保持标签，已转义内容不被还原）", () => {
+  const html = C.probeHtml([{ q: "问题里带 <code>next()</code> 吗？", a: "要点里带 <code>Promise.all</code>。" }]);
+  assert.ok(html.includes("<code>next()</code>"), "行内代码要保持标签，不能被转义成字面量");
+  assert.ok(html.includes("<code>Promise.all</code>"), "行内代码要保持标签，不能被转义成字面量");
+  const pre = C.probeHtml([{ q: "&lt;script&gt;alert(1)&lt;/script&gt;", a: "&lt;img src=x onerror=1&gt;" }]);
+  assert.equal(pre.includes("<script>"), false, "已转义的内容不能被还原成真标签");
+  assert.equal(pre.includes("<img"), false, "已转义的内容不能被还原成真标签");
+  assert.ok(pre.includes("&lt;script&gt;"));
+});
+
+test("21 probeHtml：多条追问顺序保持，序号动画错开", () => {
+  const html = C.probeHtml([{ q: "A？", a: "a" }, { q: "B？", a: "b" }, { q: "C？", a: "c" }]);
+  assert.equal((html.match(/class="probe-item/g) || []).length, 3);
+  assert.ok(html.indexOf("A？") < html.indexOf("B？") && html.indexOf("B？") < html.indexOf("C？"));
+  const delays = (html.match(/animation-delay:([0-9]+)ms/g) || []);
+  assert.equal(delays.length, 3);
+  assert.equal(new Set(delays).size, 3, "每条动画延迟应错开");
+});

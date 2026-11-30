@@ -1,6 +1,6 @@
 # 高级前端面试题库（2026）
 
-面向 **阿里 / 京东 / 百度 / 腾讯** 的高级前端岗位。**392 题 / 17 章**，每题都有完整长答案（正文中文 ≥450 字，含代码多数在 600~1400 字符）+ 3 条面试官追问。
+面向 **阿里 / 京东 / 百度 / 腾讯** 的高级前端岗位。**392 题 / 17 章**，每题都有完整长答案（正文中文 ≥450 字，含代码多数在 600~1400 字符）+ 3~5 条面试官追问，**每条追问都配了要点**（网页上默认收起，点「看要点」展开）。
 
 | | |
 |---|---|
@@ -9,7 +9,7 @@
 | 建议总投入 | 120~135 小时（按每天 3~4 小时，约 8 周过一轮） |
 | 事实基线 | 2026-11 核实：React 19.2 / Vue 3.5 稳定 + 3.6 rc / Vite 8 / TypeScript 6 beta / Node 26 / Next.js 16 |
 | 在线阅读 | **https://wlz679.github.io/fe-interview-bank/** （发给朋友，点开即读，无需账号） |
-| 配套脚本 | `tools/verify-bank.mjs`（结构与事实校验）、`tools/audit-bank-depth.mjs`（深度体检：字数 / 代码量 / 追问 / 主题覆盖）、`tools/merge-bank.mjs`（生成分章合并版） |
+| 配套脚本 | `tools/verify-bank.mjs`（结构与事实校验）、`tools/verify-probe-align.mjs`（追问要点归属校验）、`tools/verify-probes-intact.mjs`（追问原句逐字节比对）、`tools/audit-bank-depth.mjs`（深度体检：字数 / 代码量 / 追问 / 主题覆盖）、`tools/test-gates.mjs`（门禁变异台子：改坏能报错）、`tools/merge-bank.mjs`（生成分章合并版） |
 
 ---
 
@@ -27,7 +27,7 @@
 
 直接双击根目录的 **`启动题库.cmd`**，浏览器就会打开题库。
 
-- 整个网页是**单个文件**（`web/index.html`，约 1.9 MB），HTML / CSS / JS / 392 道题全部内联，
+- 整个网页是**单个文件**（`web/index.html`，约 2.1 MB），HTML / CSS / JS / 392 道题全部内联，
 - **不需要装任何东西、不需要联网、不需要开服务器**，双击即用。
 - 阅读位置存在浏览器 localStorage 里，关掉页面再打开还停在原来的章 / 题。
 
@@ -45,6 +45,7 @@ node tools/serve.mjs          # 然后浏览器打开 http://localhost:5178
 | 章节目录 | 左侧 17 章；切章先看该章目录（题号 + 题干），点条目再进正文。「全部章节」是按章分组的总目录 |
 | 顺序阅读 | `→` 一路读下去，读完本章直接进下一章第一题；刷新后回到上次位置 |
 | 追问阶梯 | 答案下方是「面试官追问」，做成逐级下钻的编号阶梯 |
+| 追问要点 | 每条追问都带答案要点，**默认收起**，点「看要点」展开；不展开就不占阅读空间 |
 | 复制答案 | 一键复制纯文本，方便贴进自己的笔记 |
 
 **快捷键**：`空格` 隐藏/显示答案 · `←` `→` 切题 · `Esc` 回目录 · `↑` `↓` 选择 · `Enter` 打开 · `K` 复制
@@ -92,7 +93,7 @@ node tools/build-web.mjs       # 重新把 题库/*.md 构建成 web/index.html
 | 16 | **设计模式与面向对象** | 12 | 5h | [16-设计模式与面向对象.md](题库/16-设计模式与面向对象.md) |
 | 17 | **Git 与研发协作** | 12 | 5h | [17-Git与研发协作.md](题库/17-Git与研发协作.md) |
 
-**单文件版**：想一口气读完或打印，用 [前端面试题库-全.md](前端面试题库-全.md)（392 题合并，约 82.4 万字符）。
+**单文件版**：想一口气读完或打印，用 [前端面试题库-全.md](前端面试题库-全.md)（392 题合并，约 94.9 万字符）。
 
 ---
 
@@ -172,6 +173,10 @@ node tools/build-web.mjs       # 重新把 题库/*.md 构建成 web/index.html
 │   ├─ test-core.mjs             # 网页版纯逻辑单测（node --test）
 │   ├─ audit-bank-depth.mjs      # 题库深度体检（每章字数 / 代码量 / 追问 / 主题覆盖 + 越界门禁）
 │   ├─ check-web-dom.mjs         # 产物守卫：无头 Chrome 渲染 DOM 的命中数检查（可传期望题数）
+│   ├─ verify-probe-align.mjs    # 追问要点归属门禁（要点挂错追问就报错）
+│   ├─ calibrate-probe-align.mjs # 归属门禁阈值标定（把阈值来源重新算一遍）
+│   ├─ verify-probes-intact.mjs  # 追问原句逐字节比对（确保一个字都没改）
+│   ├─ test-gates.mjs            # 门禁变异台子（把题库改坏，验证门禁会红）
 │   ├─ merge-additions.mjs        # 合并脚本（增补题 → 原章节）
 │   └─ serve.mjs                 # 可选：本地静态服务器
 └─ docs/superpowers/
@@ -193,12 +198,18 @@ node tools/build-web.mjs       # 重新把 题库/*.md 构建成 web/index.html
 ```bash
 node tools/merge-bank.mjs      # 重新生成合并版
 node tools/build-web.mjs       # 重新生成网页版
-node tools/verify-bank.mjs     # 校验：题数、题号连续、三段结构、答案正文≥450 字且总长≥600、无占位符、无基线外版本号、章首题数一致
-node tools/audit-bank-depth.mjs # 深度体检：每章分布、越界题清单、主题覆盖（有越界退出码 1）
+node tools/verify-bank.mjs     # 校验：题数、题号连续、三段结构、答案正文≥450 字且总长≥600、无占位符、无基线外版本号、章首题数一致、追问要点一一对应且正文 40~90 字并带「要点：」前缀
+node tools/verify-probe-align.mjs  # 追问要点归属：要点挂错追问（整章错位 / 同题内互换）就报错
+node tools/verify-probes-intact.mjs # 追问原句与 HEAD 逐字节比对（确保一个字都没改）
+node tools/audit-bank-depth.mjs # 深度体检：每章分布、越界题清单、主题覆盖、追问要点覆盖率（有越界退出码 1）
 node --test tools/test-core.mjs  # 网页版纯逻辑单测（改 web/core.js 后必跑）
+node tools/test-gates.mjs     # 门禁变异台子：把题库改坏，验证上面几道门禁确实会红
+node tools/calibrate-probe-align.mjs # 归属门禁阈值标定：打印干净库极值、安全余量与变异检出率
 ```
 
-校验全绿才算通过：**题目总数必须是 392**，任何一条 `[题数] [题号] [结构] [字数] [总长] [章首题数] [占位符] [空代码块] [事实]` 都要清零；`audit-bank-depth.mjs` 的越界题清单也必须为空。
+校验全绿才算通过：**题目总数必须是 392**，任何一条 `[题数] [题号] [结构] [字数] [总长] [章首题数] [占位符] [空代码块] [事实] [追问要点]` 都要清零；`audit-bank-depth.mjs` 的越界题清单也必须为空，且**追问要点覆盖 1182/1182**；`verify-probe-align.mjs` 必须零告警（要点全部挂在对的追问下面）。
+
+> 计数类门禁对「要点挂错位置」是失明的，所以才有归属门禁和变异台子：`test-gates.mjs` 会把题库副本改坏（整章错位一题、同题内两条互换、注入占位符、删要点、越短、越长、缺前缀、改原句），逐个断言对应门禁会红——门禁只在干净内容上跑过不算数。
 
 ---
 

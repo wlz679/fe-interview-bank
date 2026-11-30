@@ -206,9 +206,29 @@
     return html.join("");
   }
 
+  /* ---------- 追问列表 HTML（字符串，不碰 DOM） ----------
+     probes: [{ q, a }]；a 为空表示这条追问暂无要点（内容补齐前的旧数据）。
+     q / a 是 build-web 已渲染好的 HTML 片段（行内代码等已转成 <code>），这里不再二次转义。 */
+  function probeHtml(probes) {
+    if (!probes || !probes.length) return "";
+    var items = probes.map(function (p, i) {
+      var question = typeof p === "string" ? p : p.q;
+      var answer = typeof p === "string" ? "" : (p.a || "");
+      var delay = 60 + i * 70;
+      if (!answer) {
+        return '<li class="probe-item" style="animation-delay:' + delay + 'ms">' + question + "</li>";
+      }
+      return '<li class="probe-item has-a" style="animation-delay:' + delay + 'ms">' +
+        '<button type="button" class="probe-q" aria-expanded="false">' + question +
+        '<span class="probe-toggle">看要点</span></button>' +
+        '<div class="probe-a" hidden>' + answer + "</div></li>";
+    });
+    return '<ol class="probe-list">' + items.join("") + "</ol>";
+  }
+
   return {
     initial: initial, listOf: listOf, tocOf: tocOf, hasNextChapter: hasNextChapter, navState: navState,
     reduce: reduce, persist: persist, normalize: normalize, brandText: brandText, tocHtml: tocHtml,
-    chapterName: chapterName, esc: esc
+    probeHtml: probeHtml, chapterName: chapterName, esc: esc
   };
 });

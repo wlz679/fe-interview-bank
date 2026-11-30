@@ -37,7 +37,7 @@ let total = 0;
 const violations = [];
 const rows = [];
 for (const ch of chapters) {
-  let cnSum = 0, totalSum = 0, codeSum = 0, probeSum = 0, noProbe = 0;
+  let cnSum = 0, totalSum = 0, codeSum = 0, probeSum = 0, ansSum = 0, noProbe = 0;
   for (const b of ch.blocks) {
     const body = b.lines.join("\n");
     const ans = body.split("**参考答案**")[1]?.split("**面试官追问**")[0] ?? "";
@@ -45,8 +45,13 @@ for (const ch of chapters) {
     const codeChars = codeBlocks.reduce((s, c) => s + c.length, 0);
     const cn = (ans.replace(/```[\s\S]*?```/g, "").match(/[\u4e00-\u9fa5]/g) || []).length;
     const totalLen = cn + codeChars;
-    const probe = ((body.split("**面试官追问**")[1] ?? "").match(/^\s*(?:\d+\.|[-*])\s/gm) || []).length;
-    cnSum += cn; totalSum += totalLen; codeSum += codeBlocks.length; probeSum += probe;
+    /* 追问计数只数顶层 bullet；缩进 bullet 是该追问的要点，单独统计 */
+    let probe = 0, probeAns = 0;
+    for (const line of (body.split("**面试官追问**")[1] ?? "").split("\n")) {
+      if (/^[-*]\s+\S/.test(line)) probe++;
+      else if (/^\s{2,}[-*]\s+\S/.test(line)) probeAns++;
+    }
+    cnSum += cn; totalSum += totalLen; codeSum += codeBlocks.length; probeSum += probe; ansSum += probeAns;
     if (probe === 0) noProbe++;
     const why = [];
     if (cn < MIN_CN) why.push("正文 " + cn + "字 < " + MIN_CN);
@@ -58,6 +63,7 @@ for (const ch of chapters) {
     file: ch.file.replace(".md", ""), n: ch.blocks.length,
     cnAvg: Math.round(cnSum / ch.blocks.length), totalAvg: Math.round(totalSum / ch.blocks.length),
     code: codeSum, probeAvg: +(probeSum / ch.blocks.length).toFixed(1), noProbe,
+    probeSum, ansSum,
     intro: ch.intro,
   });
 }
@@ -65,9 +71,12 @@ for (const ch of chapters) {
 console.log("== 每章体检 ==");
 for (const r of rows) {
   const introMark = r.intro === null ? "章首无题数" : (r.intro === r.n ? "章首" + r.intro : "章首" + r.intro + "≠实际" + r.n);
-  console.log([r.file, "题" + r.n, "均字" + r.cnAvg, "总均" + r.totalAvg, "代码" + r.code, "追问均" + r.probeAvg, "无追问" + r.noProbe, introMark].join(" | "));
+  console.log([r.file, "题" + r.n, "均字" + r.cnAvg, "总均" + r.totalAvg, "代码" + r.code, "追问均" + r.probeAvg, "无追问" + r.noProbe, "要点" + r.ansSum + "/" + r.probeSum, introMark].join(" | "));
 }
 console.log("\n题库合计：" + total + " 题 / " + chapters.length + " 章");
+const probeAll = rows.reduce((s, r) => s + r.probeSum, 0);
+const ansAll = rows.reduce((s, r) => s + r.ansSum, 0);
+console.log("追问要点覆盖：" + ansAll + "/" + probeAll + "（" + (probeAll ? Math.round((ansAll / probeAll) * 100) : 0) + "%）");
 const cnAll = rows.reduce((s, r) => s + r.cnAvg * r.n, 0) / total;
 console.log("正文中文均字 " + Math.round(cnAll) + "（下限 " + MIN_CN + "，总长下限 " + MIN_TOTAL + "）");
 

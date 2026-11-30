@@ -24,8 +24,11 @@
 
 **面试官追问**
 - 渲染阶段被中断丢弃时，已经执行过的组件函数结果去哪了？为什么说丢弃成本接近零？
+  - 要点：组件函数的结果被写进 workInProgress 那棵 Fiber 树，这棵树整体被丢弃、不进入提交。因为渲染阶段全程没有碰过真实 DOM，丢弃只是丢掉内存里的中间产物，用户既看不到中间状态，也不用做任何回滚。
 - 提交阶段为什么必须拆成"DOM 操作 → ref → layout effect → passive effect"这个顺序？
+  - 要点：DOM 操作在前，layout effect 才能读到最新布局并同步调整；ref 的提交要让 layout effect 拿到真实节点。layout effect 在 commit 内同步执行、浏览器还没 paint，useEffect 被推到 commit 之后的独立任务，留出绘制机会。
 - 同一轮里既有同步更新又有 startTransition 的低优先级更新，最终是合并成一次 commit 还是分两次提交？
+  - 要点：同一事件内的更新会被批处理，但不同 lane 的更新不会合并成一次提交。同步更新走 SyncLane 会先提交，startTransition 的更新走 TransitionLane，被排到后面单独渲染与提交，未就绪的部分先用 Suspense 的 fallback 占位。
 
 ---
 
@@ -47,8 +50,11 @@ lane 模型解决优先级。每个更新（useState 的 setState、useReducer �
 
 **面试官追问**
 - 双缓冲为什么比"就地修改 + 出错回滚"更好？
+  - 要点：current 树是屏幕上真实的树，workInProgress 树是正在构建的新树，两棵树的节点互相持有引用。提交时只需切换根指针，失败时直接把 workInProgress 丢弃、current 完好无损，不必为回滚写任何补偿逻辑。
 - renderLanes、pendingLanes、suspendedLanes 各自解决什么问题？为什么一次渲染可以同时处理多条 lane？
+  - 要点：renderLanes 描述本次渲染要处理哪几条 lane，pendingLanes 记录还有哪些更新没被处理，suspendedLanes 标记因依赖未就绪而挂起的 lane。一次渲染处理多条 lane，是为了让同一批更新合并成一次渲染与提交，而不是每条 lane 各渲染一次。
 - 调度器靠什么判断"现在该让出主线程"，这个判断发生在渲染循环的哪个位置？
+  - 要点：靠时间片与优先级判断。渲染循环每处理完一个节点就把控制权交回调度器，调度器可以判断是否还有更紧急的事、是否到了该让出主线程的时候；有就先让路。Fiber 可分片、可暂停、可恢复正是这个交还点带来的。
 
 ---
 
@@ -89,8 +95,11 @@ const visible = useMemo(() => filterBigList(items, deferredText), [items, deferr
 
 **面试官追问**
 - 如果搜索框必须"输入即搜"，用 useDeferredValue 还是 useTransition？为什么？
+  - 要点：用 useDeferredValue。它写在渲染路径上，输入框回显跟手、结果列表延后一轮重算，搜索请求本身仍然每次按键都发起。startTransition 是事件里标记更新为非紧急，适合点击后拉数据并更新列表，不适合要求每次按键立刻出结果的场景。
 - Suspense 和 startTransition 在"等待数据"这件事上分别扮演什么角色？
+  - 要点：startTransition 决定这次更新可以被中断与延后，让急的事先走；Suspense 负责在数据没就绪时渲染 fallback 占位，并把未就绪的部分推迟提交。两者配合才能既保持交互响应，又避免整页等待。
 - 一次交互里既有同步更新又有 transition 更新，用户实际会看到几次不同的界面？
+  - 要点：通常至少两次——同步更新先渲染并提交出界面变化，随后 transition 更新再渲染一次并提交。所以 transition 里的重活必须配一个同步的 pending 状态，否则用户会以为点击没反应。
 
 ---
 
@@ -146,8 +155,11 @@ function SearchPanel({ query, onSearch }: { query: string; onSearch: (q: string)
 
 **面试官追问**
 - 为什么"在渲染期间写 ref.current"在并发渲染下不可靠，具体是什么场景会出问题？
+  - 要点：并发渲染下同一次渲染可能被调用多次，也可能整段被丢弃重来，渲染期写 ref 会把从未提交过的值留在 ref 里，后续读到的就是一个不存在的中间状态；把写入放到 useInsertionEffect 才能让时机与提交一致。
 - 如果一个 effect 里同时需要最新 props 和稳定的订阅，你会怎么组织？
+  - 要点：把「读最新值」与「稳定引用」分开——用 useEffectEvent 拿到一个引用稳定、调用时读到最新 props 的函数，把它放进依赖数组，订阅就不会因 props 变化而重建。真实项目直接用 React 19.2 的官方实现。
 - useEffectEvent 返回的函数能不能放进依赖数组？lint 规则会怎么评价？
+  - 要点：可以放，因为它的引用在整个生命周期内稳定，放进依赖数组不会引发重订阅。eslint-plugin-react-hooks v6 会识别它并从「必须依赖」的检查里排除，同时校验它的调用位置与用法是否合法。
 
 ---
 
@@ -169,8 +181,11 @@ function SearchPanel({ query, onSearch }: { query: string; onSearch: (q: string)
 
 **面试官追问**
 - 如果一个 effect event 的函数体里调用了 setState，会发生什么？
+  - 要点：调用 setState 会触发一次新的渲染更新，属于「稍后执行」的场景，语义上没问题。要注意 effect event 不参与渲染——它读的值变了组件不会因此重渲染，只有再次调用它时才拿到新值。
 - eslint-plugin-react-hooks v6 除了校验 useEffectEvent，还管住了哪些"编译器不友好"的写法？
+  - 要点：它会标出 React Compiler 无法证明语义不变的写法，比如渲染期间修改外部变量或 props、渲染期读写 ref、调用无法追踪的动态函数，以及违反 Hooks 规则的条件调用；这些写法会让编译器整体 bail out。
 - useEffectEvent 和 useRef + 手写最新值相比，除了写法上的差别，还有什么实质收益？
+  - 要点：实质收益是「读最新值」与「稳定引用」由框架保证。手写 ref 要自己决定 ref 何时写入，还要小心 cleanup 里读到的 ref.current 已被下一轮渲染改掉，这正是 exhaustive-deps 经常报警的原因。
 
 ---
 
@@ -205,8 +220,11 @@ useEffect(() => {
 
 **面试官追问**
 - 什么情况下必须在 layout effect 里同步改 DOM？给一个真实会闪烁的例子。
+  - 要点：需要在浏览器绘制前测量并同步调整的场景——自定义 tooltip 定位、焦点滚动到可视区、测量容器高度做展开动画。例：按测量结果在 layout effect 里同步改 transform，放到 useEffect 里用户会先看到一帧位置不对的元素再跳过去。
 - 一个 effect 同时做"订阅 + 埋点 + DOM 测量"，你会怎么拆？
+  - 要点：按时机与职责拆开——测量必须用 useLayoutEffect，因为它在 commit 内的关键路径上；订阅用 useEffect 并把依赖写全，重跑时先清理再重建；埋点放回事件回调或异步上报，别占着关键路径。
 - 依赖数组里的对象是内联字面量会发生什么？为什么 useMemo 也救不了？
+  - 要点：内联字面量每次渲染都是新对象，依赖比较永远不相等，effect 每次提交后都会重跑，等于没写依赖。useMemo 救不了是因为它自己也要靠依赖数组维持引用稳定，把字面量放进 useMemo 的依赖里同样每次失效。
 
 ---
 
@@ -228,8 +246,11 @@ useEffect(() => {
 
 **面试官追问**
 - 开启编译器后，Context value 每次渲染新建对象导致的全树重渲染会自动消失吗？
+  - 要点：不一定。编译器会自动稳定传给子组件的 JSX 与派生值，但 Context 的 value 是显式提供的对象，Provider 每次新建对象时消费者仍会重渲染，拆分 Context 与稳定 value 仍要自己做；若该文件被整体 bail out，编译器更不会介入。
 - 怎么验证编译器真的生效了，而不是悄悄 bailout 了？
+  - 要点：先看 eslint-plugin-react-hooks 的 lint 报告，编译器会标出让它退出优化的写法，升级时第一件事就是看 lint 报告而不是编译日志；再对比开启前后产物里自动插入的 useMemo 与 useCallback，确认目标组件确实被编译覆盖。
 - 编译器对 class 组件、自定义 Hook、非组件的普通函数分别怎么处理？
+  - 要点：class 组件吃不到编译器的优化，新特性也全都面向函数组件；自定义 Hook 是分析对象，给非组件的普通函数做缓存要单独确认覆盖范围。编译器按文件分析并在文件级退出，一处不友好的写法会连带影响同文件其它组件。
 
 ---
 
@@ -278,8 +299,11 @@ function todoReducer(state: State, action: Action): State {
 
 **面试官追问**
 - reducer 里 return 同一个 state 引用会怎样？React 会跳过渲染吗？
+  - 要点：会。React 比较新旧值用 Object.is，同一个引用视为没变化，这次更新被跳过、组件不重新渲染。这正是不可变更新必须产生新引用的原因，否则界面不更新而数据已经被改了。
 - 一个组件里有五个 useState 和两个 useReducer，是拆还是合？
+  - 要点：先按状态归属拆，能派生的用 useMemo 派生而不是存进 state；同一类状态转移合并成一个 useReducer、用 switch 分支收敛状态机。要点是别让一个 reducer 塞几十个字段，那会让所有订阅者一起重渲染。
 - 什么时候该把状态从组件内部提到外部 store？
+  - 要点：当状态需要跨组件层级共享、多个不相关子树都要读写同一份数据时；提上去之后要接受新的心智模型与依赖，用带选择器的 store 让「谁关心谁重渲染」，同时接受 DevTools 里丢失这部分状态历史。
 
 ---
 
@@ -314,8 +338,11 @@ function App() {
 
 **面试官追问**
 - 为什么 memo 无法阻止 Context 变化引发的重渲染？
+  - 要点：memo 比较的是 props，而 Context 更新是一条独立于 props 的传播通道——只要 Provider 的 value 引用变了，所有消费该 Context 的组件都会无条件重渲染，跟中间层有没有包 memo 无关。
 - 一个 Context 提供 20 个字段而消费方只用 1 个，你会怎么做？
+  - 要点：按更新频率与消费面拆分 Context——把数据与操作分成两个 Context，value 用 useMemo 稳定；再把高频字段单独拆出去。只有确实需要细粒度订阅时才换成带选择器的外部 store。
 - Context 和外部 store 在"更新如何传播"这件事上的本质差别是什么？
+  - 要点：Context 是订阅式的但没有选择性订阅，value 一变所有消费者一起重渲染；外部 store 则让每个组件用选择器订阅自己关心的那一小片数据，选择器结果没变就不重渲染，传播粒度更细。
 
 ---
 
@@ -388,8 +415,11 @@ const visible = useStore(store, selectActiveItems, shallowEqual);
 
 **面试官追问**
 - useSyncExternalStore 的 getServerSnapshot 是干什么的？不提供会怎样？
+  - 要点：它给服务端渲染提供一份确定的初始快照，让服务端与客户端首帧一致、避免 hydration mismatch；不提供时服务端渲染会因缺少服务端快照而直接失败，拿不到确定的初始值。
 - 选择器返回新数组时，除了浅比较还有哪些解法？
+  - 要点：可以把选择器的结果本身缓存起来——同一个 state 引用返回同一个派生值；或者把派生计算移出选择器，改在组件里用 useMemo 算并用浅比较兜底；最根本的做法是让选择器只返回原始数据，派生交给 React Compiler 自动缓存。
 - SSR 场景下外部 store 单例怎么隔离，会带来什么内存问题？
+  - 要点：模块级单例在多个请求间共享会出现数据串号，服务端必须为每个请求创建独立实例，或干脆不在服务端使用客户端 store。按请求创建实例意味着其中的数据要随请求结束被回收，否则长驻进程里会不断累积占用内存。
 
 ---
 
@@ -411,8 +441,11 @@ const visible = useStore(store, selectActiveItems, shallowEqual);
 
 **面试官追问**
 - React.memo 的比较函数可以自定义吗？默认用 Object.is 而不是 === 有什么考虑？
+  - 要点：可以，React.memo 接受第二个参数作为自定义比较函数。默认用 Object.is 是因为它比 === 更严格：Object.is(NaN, NaN) 为真，且能区分 0 与 -0，能更准确地判定「值确实没变」。
 - 为什么把 children 作为 props 传会让 memo 失效？有没有绕开的办法？
+  - 要点：父组件每次渲染时，<Wrapper>{content}</Wrapper> 里的 children 元素都是新对象，浅比较必然不等，memo 形同虚设。要绕开就把内容提升为稳定 props，或把 memo 放在更内层的纯数据组件上。
 - 被 memo 的组件在渲染期有副作用会出什么问题？
+  - 要点：被 memo 的组件渲染函数应当是纯的。渲染期产生副作用，一旦父组件跳过它的重渲染，这个副作用就不会按预期执行或重放，出现状态与界面不一致；并发渲染下渲染结果还可能被丢弃。
 
 ---
 
@@ -436,8 +469,11 @@ const visible = useStore(store, selectActiveItems, shallowEqual);
 
 **面试官追问**
 - Profiler 的"why did this render"提示里，props changed 和 context changed 分别意味着什么？
+  - 要点：props changed 表示父组件传下来的某个 prop 引用变了，常见原因是内联对象或内联箭头函数；context changed 表示该组件消费的 Context 的 value 引用变了，这类更新绕过 props，中间层的 memo 拦不住。
 - 如果重渲染不是 props 引起的，而是父组件无条件重渲染带下来的，你会怎么改结构？
+  - 要点：把只影响局部的状态下沉到真正关心它的子树，把共享状态按更新频率拆开并用稳定引用；再对纯展示、无需状态的子树用 memo 隔离。原则是先修状态位置与 Context，再修 props 稳定性，最后才加 memo。
 - 怎么判断一个重渲染是"必须"的（比如表单受控输入），而不是浪费？
+  - 要点：看这次渲染是否改变了用户可见的结果。受控输入每次按键都要重渲染才能让界面跟手，这是必须；反之如果渲染后界面没有任何变化、只是重算了一遍同样的 DOM，那才是浪费，可以靠状态下沉或 memo 消除。
 
 ---
 
@@ -459,8 +495,11 @@ const visible = useStore(store, selectActiveItems, shallowEqual);
 
 **面试官追问**
 - 火焰图里父组件很宽但子组件都很窄，说明什么？该怎么修？
+  - 要点：说明耗时集中在父组件自身的渲染逻辑，而不是子组件。注意 DevTools 火焰图默认展示的是包含子组件的累计耗时，所以要先定位那个自己就很宽的叶子；修法是优化父组件的计算，或把重计算拆到更小的子组件里。
 - Profiler 里某个组件显示 "bailout" 是什么意思？
+  - 要点：表示 React 认为它的输入没变而跳过了这次渲染。但 memo 只挡得住父组件导致的重渲染，挡不住自身的 state 变化、Context 变化与 effect 里 setState 引发的更新；加了 memo 却没有减少渲染，就要回去看是哪一个输入在变。
 - 什么时候你会选择"拆组件"而不是"加 memo"来解决重渲染？
+  - 要点：当重渲染的根因是状态放得太高或 Context 放大时，拆组件只是把问题切小、没解决触发源；把状态下沉、拆 Context、让 props 稳定之后仍需要隔离纯展示子树时，再加 memo 才划算。
 
 ---
 
@@ -482,8 +521,11 @@ const visible = useStore(store, selectActiveItems, shallowEqual);
 
 **面试官追问**
 - 一次点击产生三次 commit，怎么在 Profiler 里区分"必要的两次"和"多出来的一次"？
+  - 要点：看每个 commit 里哪些组件被渲染、原因标签是什么，并找第二个 commit 的源头——如果只涉及一两个组件，通常是某个 effect 在写状态；先确认哪些 commit 真的改变了界面，其余的属于可去掉的轮次。
 - effect 里 setState 和事件回调里 setState，在批处理上有什么区别？
+  - 要点：事件处理器结束时的更新会被批处理成一次提交；effect 里的 setState 属于「提交之后」的新一轮渲染，必然是另一次 commit。把 setState 从 effect 挪到事件回调，就是把两次提交合并成一次，效果常常立竿见影。
 - 怎么避免修复之后引入新的 stale closure？
+  - 要点：依赖数组该写全就写全，重订阅型 effect 先清理再重建是正常机制；既想读最新值又不想重订阅时用 useEffectEvent，实在无法表达的依赖才退到 ref 逃生舱，并注意 cleanup 里读到的 ref.current 已经是下一轮渲染的值。
 
 ---
 
@@ -512,8 +554,11 @@ const visible = useStore(store, selectActiveItems, shallowEqual);
 
 **面试官追问**
 - 为什么 key 只在兄弟之间有意义，跨层级重复会有什么后果？
+  - 要点：key 只在同一层级的兄弟元素之间用于识别「是不是同一个东西」，React 的调和是在每个父节点的孩子列表里按 key 匹配的；跨层级重复不会互相干扰，因为它们根本不在同一个列表里。
 - 列表项里有输入框，用 id 还是 index 作 key？各自的真实后果是什么？
+  - 要点：用 id。列表头部插入或删除一条时，用 index 会让 React 以为「第 0 行还是第 0 行」而复用原实例，输入框里打的字会跟着位置走而不是跟着数据走，表现为删掉第一条、第二条的内容却变成了第一条。
 - 如果你用 key 来重置表单状态，怎么把影响范围缩到最小？
+  - 要点：把 key 提到真正需要重置的最小节点上，只挂在那一个需要清空的组件上；现代 React 更推荐显式的重置模式——用 effect 监听业务 ID 变化后显式重置局部状态，避免整棵子树被卸载重挂导致焦点丢失与动画中断。
 
 ---
 
@@ -537,8 +582,11 @@ const visible = useStore(store, selectActiveItems, shallowEqual);
 
 **面试官追问**
 - 一个中后台项目同时有列表查询、表单流程和实时消息，你会怎么分配这三块状态？
+  - 要点：列表查询是服务端数据的镜像，交给请求缓存层管理，不要进全局 store；表单流程若状态与事件明确、存在非法转移可能，就用状态机方案建模；实时消息是高频全局状态，用带选择器的 store 按主题订阅以控制更新影响面。
 - Redux Toolkit 的代价具体是什么？什么规模的项目用它明显不划算？
+  - 要点：代价是样板代码与心智负担，action 语义、reducer 写法与 store 配置都要额外维护。小项目或状态简单的项目用它明显不划算——内置的 useState、useReducer 与 Context 已经够用，Redux 的可追溯优势发挥不出来。
 - 怎么把一个 Zustand 项目迁移到 Redux Toolkit（或者反过来），代价大不大？
+  - 要点：主要代价在状态语义改造：Zustand 常写成随意的 setState，迁到 Redux 要把变更收敛成语义化 action 并重写组件里的写入逻辑，还要补上 store 配置与中间件；反向迁移则可以先只把复杂子状态迁过去。
 
 ---
 
@@ -621,8 +669,11 @@ export default function AddToCartForm({ productId }: { productId: string }) {
 
 **面试官追问**
 - Server Component 里能不能定义并传递一个函数给客户端组件？为什么不行？
+  - 要点：不能。服务端组件传给客户端的是渲染结果，中间只能传可序列化的东西——字符串、数字、普通对象、React 元素，函数、class 实例与 Symbol 都穿不过这条边界；交互必须放进标记了 use client 的客户端组件里。
 - 一个 Server Action 被直接用 fetch 调用（而不是通过框架的 action 机制），需要注意什么？
+  - 要点：Server Action 本质是服务端的一个 POST 端点调用，直接 fetch 要自己带上框架约定的请求格式，并且必须自己做鉴权与来源校验，绝不能信任客户端传来的用户身份或价格；身份要从服务端可信来源取。
 - 什么时候你会把一个组件从服务端挪到客户端，代价是什么？
+  - 要点：当它需要交互——事件处理、state、effect 这类只在客户端成立的 Hook——时才标成客户端组件。代价是 use client 是模块级边界，从那个模块开始导入的所有模块都会进客户端 bundle，所以只标真正需要的叶子组件，不要把大模块整体标成客户端。
 
 ---
 
@@ -644,8 +695,11 @@ export default function AddToCartForm({ productId }: { productId: string }) {
 
 **面试官追问**
 - hydration 的成本具体花在哪几块？RSC 从哪几块把它降下来了？
+  - 要点：hydration 的成本主要是下载客户端 JS、解析执行，以及在服务端已产出的 DOM 上做比对与事件绑定的初始化。RSC 把服务端组件的执行留在服务端，客户端只拿渲染结果与必要的客户端组件代码，从而省掉这块 JS 与对应的执行。
 - 什么内容适合 SSG，什么必须 SSR？判断标准是什么？
+  - 要点：判断标准是内容更新频率与是否千人千面。日更以下、整页千人共享的内容走 SSG；更新频率不确定的先按 ISR 设计再调 TTL；整页千人千面、含用户数据的必须 SSR，或把个性化推到客户端取数。
 - 一个已有的大型 SPA 想迁到 RSC，迁移顺序应该怎么排、风险在哪？
+  - 要点：先按「服务端渲染内容 + 客户端岛屿承载交互」把内容型页面切出去，交互密集的部分留作客户端组件，逐步收敛。风险在于缓存与副作用模型要重新设计、use client 边界标粗就会把大模块打进客户端 bundle，同构不可写的代码也要隔离。
 
 ---
 
@@ -723,8 +777,11 @@ export default function App() {
 
 **面试官追问**
 - <Activity> 隐藏的子树里，effect 会继续跑吗？定时器会被清理吗？
+  - 要点：不会。hidden 模式下 effect 会被销毁，依赖 effect 建立的定时器与订阅随之清理；但 DOM 侧的副作用不会随隐藏停止，像 video 还在出声，需要自己写带 cleanup 的 useLayoutEffect 主动暂停。
 - 用 <Activity> 做预渲染时，数据请求应该在哪里发起？
+  - 要点：取数要下沉到 Suspense 数据层，用能激活 Suspense 边界的数据源（比如 use 读的 Promise），在隐藏状态发起请求、就绪后切到 visible；写在 useEffect 里的 fetch Activity 发现不了，预渲染就没有效果。
 - <Activity> 和用 CSS display:none 隐藏相比，差别到底在哪？
+  - 要点：Activity 的 hidden 是 React 层面的语义，布局与命中测试真的失效，effect 会被清理，还能预先渲染内容；CSS 方案里元素仍占位、仍可聚焦、仍参与命中测试，effect 也照跑，只是骗了自己的眼睛。
 
 ---
 
@@ -746,8 +803,11 @@ cacheSignal 解决"缓存什么时候算过期"。它是 19.2 新增的与缓存
 
 **面试官追问**
 - PPR 和常说的 ISR 是什么关系？两者能同时用吗？
+  - 要点：两者都在「构建期预渲染加运行时按需再生」这条线上，ISR 用过期时间做粗粒度控制，PPR 把静态外壳与动态洞拆开、让静态部分长期缓存、动态部分按请求填充；Next.js 16 的 Cache Components 就建立在这套思路上。
 - 流式 SSR 下，搜索引擎抓到的会不会是不完整的页面？
+  - 要点：可能会。爬虫先拿到的是静态壳，很多爬虫不执行 JS，所以 SEO 关键内容必须落在壳里，否则索引里就是一个空壳页面；流式场景下 HTTP 状态码也只能反映第一段的情况，对抓取与监控埋点都有影响。
 - cacheSignal 解决了哪一种"缓存不一致"？没有它的时候会出现什么现象？
+  - 要点：它把缓存的失效状态表达成可传递的信号，让缓存层与渲染层对「这份数据还能不能用」给出一致判断，避免服务端刚缓存完、客户端接手时又判定过期而触发一次多余刷新。
 
 ---
 
@@ -775,8 +835,11 @@ cacheSignal 解决"缓存什么时候算过期"。它是 19.2 新增的与缓存
 
 **面试官追问**
 - 开发环境和生产环境的 Profiler 数据差很多，差在哪、该怎么对齐口径？
+  - 要点：开发模式下严格模式会重复调用渲染函数，Profiler 的耗时也被放大，开发版 React 本身更慢，数字虚高。正确做法是用生产构建在接近真实的设备上测，Profiler 只用来定位结构问题，性能指标用 Chrome Performance 面板与真实用户数据验证。
 - 一个组件渲染 40 次但每次只花 0.2ms，和渲染 1 次花 40ms，你会先修哪个？
+  - 要点：先修渲染 1 次花 40ms 的那个，单次成本高是算法或数据量问题，收益立竿见影；渲染 40 次每次 0.2ms 总共 8ms，多半还在一帧预算内。但也要看它是不是无谓重渲染，次数问题往往更容易修。
 - 性能预算应该写进 CI 的哪些环节？
+  - 要点：把 bundle 体积上限、关键交互的 INP 阈值、LCP 阈值做成 CI 里的硬门禁，超预算在 PR 阶段拦截；再配合分段耗时与缓存命中率上看板告警，把构建时长与产物体积一起纳入治理。
 
 ---
 
@@ -832,8 +895,11 @@ hydration mismatch 的成因与排查要分清。典型成因：渲染期读取�
 
 **面试官追问**
 - 为什么事件处理器里的异常不会被错误边界捕获？要在哪里兜？
+  - 要点：错误边界只接管渲染阶段与生命周期里抛出的同步错误，事件处理器不在 React 的渲染与提交流程里，错误边界机制根本没有机会介入；这类错误要自己 try/catch，或用专门的错误捕获库兜住并上报。
 - 浏览器自动纠正非法 HTML 为什么会引发 hydration 失败？
+  - 要点：服务端输出的 HTML 结构不合法时，比如在 p 里放 div，浏览器解析会自动纠正结构，于是客户端 DOM 与服务端输出的结构不一致，hydration 就报 mismatch；修复要让两端输出结构合法且一致。
 - useSyncExternalStore 的 getServerSnapshot 解决了什么问题，不提供会怎样？
+  - 要点：它给服务端渲染提供一份确定的快照，避免服务端与客户端首帧读到的外部状态不同而出现 hydration mismatch；不提供时服务端渲染缺少服务端快照，会直接失败或拿不到确定的初始值。
 
 ---
 
@@ -855,8 +921,11 @@ hydration mismatch 的成因与排查要分清。典型成因：渲染期读取�
 
 **面试官追问**
 - React 的 onChange 和原生 input/change 事件到底是什么关系？为什么不叫 onInput？
+  - 要点：React 的 onChange 实际对应的是原生 input 事件，在输入框里每次按键都触发，所以不叫 onInput 反而容易误解；原生 change 事件是在值被提交（失焦或回车）时才触发，语义完全不同。
 - 事件委托到根容器之后，stopPropagation 的行为和 React 16 之前有什么差别？
+  - 要点：React 17 起事件委托到根容器而不是 document。e.stopPropagation() 停止的是 React 树内其它元素的处理器，跨出 React 树的原生监听器不受影响；原生 addEventListener 挂在 document 上时，顺序变成根容器上的 React 监听先触发。
 - 表单字段很多时，你会怎么设计受控与非受控的边界？
+  - 要点：只把参与联动的字段做受控，其余改成非受控，用 ref 或 FormData 在提交时统一读取；派生展示拆到子组件并 memo，输入量大时用 useDeferredValue 让重计算延后，避免每次按键都跑一遍所有受控组件。
 
 ---
 
@@ -897,8 +966,11 @@ it('用户可以用键盘完成搜索', async () => {
 
 **面试官追问**
 - 为什么 RTL 推荐用 getByRole 而不是 getByTestId？各自会在什么场景下失效？
+  - 要点：getByRole 基于语义与可访问性树查询，能同时验证界面是否对读屏用户友好；getByTestId 只认测试专用属性，与可访问性无关。getByRole 在语义缺失时找不到元素（没有正确 role 或无可访问名称），getByTestId 则在没埋测试 id 时找不到。
 - userEvent 和 fireEvent 的差异会导致哪些常见的漏测？
+  - 要点：userEvent 会模拟完整的指针与键盘序列（focus、keydown、keypress、input、change），fireEvent 只派发单个事件；只 fireEvent 一次 click 测不出焦点变化、输入未失焦、事件顺序错误这类真实交互路径的问题。
 - 一个可访问的表单，在 DOM 结构上必须满足哪几条最小要求？
+  - 要点：能用 button 就不用 div 加 onClick；表单控件必须有 label 关联（htmlFor/id 或用 label 包裹）；ARIA 只在语义不足时补，不要给原生元素加错 role，也不要用 aria-hidden 藏掉可聚焦元素；键盘可达顺序与可见焦点样式要保留。
 
 ---
 
@@ -954,8 +1026,11 @@ class ErrorBoundary extends Component<Props, State> {
 
 **面试官追问**
 - 类组件的 setState 为什么是异步批处理的，这和函数组件里 setState 的语义差别到底在哪？
+  - 要点：this.setState 是异步批处理的，componentDidUpdate 里读 this.state 拿到的还是旧值；函数组件的 setState 同样被批处理，但可以用函数式更新基于最新状态计算，也不存在读实例字段读到旧值的问题。类组件多出来的坑是 this 的绑定与实例生命周期。
 - React 19 允许 ref 作为 prop 传给函数组件之后，forwardRef 还剩哪些必须使用的场景？
+  - 要点：项目还要兼容 React 18、或要包装类组件时仍得保留 forwardRef，因为类组件的 ref 指向实例、需要 forwardRef 才能从函数组件转发过去；官方已说明 forwardRef 将来会废弃，新代码可以统一走 ref 作 prop。
 - 什么情况下 getDerivedStateFromProps 属于过度设计，应该改成受控组件？
+  - 要点：当这个派生状态其实由父组件算好就能传下来时，getDerivedStateFromProps 就是把本该显式的数据流绕了一圈；应该改成完全受控——把值提到父层或由父组件直接传 props，必要时用渲染期调整 state 的替代方案。
 
 ---
 
@@ -1012,8 +1087,11 @@ export function useTracking() {
 
 **面试官追问**
 - 为什么 HOC 包装出来的组件上的 `React.memo` 常常会失效？
+  - 要点：HOC 注入的 props 常常每次渲染都是新对象或新函数——注入一个每次新建的对象，内层每次都拿到新引用，浅比较必然不等，memo 形同虚设；要么把注入的东西稳定住，要么改用 custom hook。
 - hoist-non-react-statics 到底要搬运哪些属性？哪些绝对不能搬？
+  - 要点：要搬的是被包装组件上的自定义 static 成员与 propTypes、defaultProps 这类静态属性，让外层包装组件保留它们；不能搬的是 React 自己消费的那些（如 displayName、propTypes、defaultProps、contextType 等）以及 name、length、prototype 这类内建属性。
 - React Compiler 自动 memo 之后，HOC 还剩哪些不可替代的价值？
+  - 要点：HOC 最常见的两个用途——包一层 memo 跳过渲染、包一层 useMemo 稳定引用——都被编译器的自动记忆化取代了；剩下仍站得住的是给第三方组件做增强、在不改动被包装组件源码的前提下注入 props，以及在路由或页面级别做统一门禁与埋点注入。
 
 ---
 
@@ -1061,8 +1139,11 @@ function useCartCount() {
 
 **面试官追问**
 - 为什么 Context 引起的消费者重渲染无法用 `React.memo` 在中间层拦下来？
+  - 要点：React.memo 比较的是 props，Context 更新是一条绕过 props 的独立通道——消费者订阅的是 context 而不是 prop，所以中间层包不包 memo 都拦不住 Provider value 变化带来的重渲染。
 - 什么情况下你会选择把状态放进 URL，而不是放进 store？
+  - 要点：可分享、可刷新、可前进后退的状态一律放 URL，比如分页、筛选条件、标签页；放 store 会导致刷新丢失、无法分享链接。边界是敏感信息、大体积临时状态与复杂对象不适合序列化进地址栏。
 - 「Context 能穿透多层」这句话为什么既是优点也是陷阱？
+  - 要点：优点是调用方不用知道中间隔了几层，跨层传一份共享依赖很省事；陷阱是它把依赖变成隐式的——组件读了哪个 context 只能靠约定和文档得知，而且 value 一变所有消费者一起重渲染，中间层的 memo 也拦不住。
 
 ---
 
@@ -1109,8 +1190,11 @@ setForm(next);
 
 **面试官追问**
 - 为什么 Immer 生成的 state 一定能通过 `Object.is` 比较，而手写 `{ ...state }` 不一定？
+  - 要点：Immer 做结构共享，没有实际修改时直接返回原引用，Object.is 判定为「没变」，组件不会白白重渲染；手写 `{ ...state }` 无论改没改都产生新的顶层引用，Object.is 永远判定为「已变」。
 - Immer 的 auto-freeze 冻结了传入的 base 对象，会在什么场景引发难以定位的问题？
+  - 要点：auto-freeze 默认开启，会把传进 produce 的 base 对象冻结，之后再对它做可变操作会静默失败或抛错；典型是拿同一份 state 去更新外部可变结构，或把 DOM 节点、class 实例、第三方可变对象放进 state 后再用 Immer 处理，失败点离原因很远。
 - React Compiler 自动 memo 之后，手写 immutable 更新还需要坚持吗？
+  - 要点：需要。Compiler 会自动缓存依赖、也专门识别 Immer 的 produce，但「状态更新要产生新值」这条铁律与 Compiler 无关——它不会帮你把被原地修改的对象变成新的；直接改数组长度这类写法依然会导致引用不变、界面不更新。
 
 ---
 
@@ -1157,8 +1241,11 @@ hydrateRoot(
 
 **面试官追问**
 - 为什么 `pushState` 不会触发 `popstate`？这会导致哪些具体的路由 bug？
+  - 要点：popstate 只在用户前进后退时触发，程序化调用 pushState 与 replaceState 不触发。所以 history 对象要自己更新内部 location 并通知订阅者，漏掉这一步就会出现「手动改地址栏后组件没反应」「连续 push 之后后退步数不对」。
 - SSR 时服务端与客户端必须解析出同一个路由，不匹配会出现什么现象？
+  - 要点：不匹配会出现 hydration 报错——服务端渲染的 DOM 与客户端首帧解析出的路由树不同，React 接管时发现对不上；服务端要用静态路由并把请求 URL 作为初始位置传进去，客户端再由 BrowserRouter 接管。
 - 什么时候你会选 HashRouter，而不是给服务器配一条 rewrite 规则？
+  - 要点：纯静态托管、拿不到 rewrite 能力时用 HashRouter——hash 变化不发请求，对象存储、CDN 这类托管零配置可用；代价是 SEO 很差、分析工具通常不采集 hash 后面的路径，分享链接必须带 hash。
 
 ---
 

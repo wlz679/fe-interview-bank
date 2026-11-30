@@ -41,10 +41,22 @@ jobs:
           node tools/verify-bank.mjs
           node tools/audit-bank-depth.mjs
 
+      - name: 追问要点归属校验（要点挂错追问就报错）
+        run: |
+          set -euo pipefail
+          node tools/verify-probe-align.mjs
+          node tools/calibrate-probe-align.mjs
+
+      - name: 门禁变异台子（把题库改坏，验证门禁确实会红）
+        run: |
+          set -euo pipefail
+          node tools/test-gates.mjs
+
       - name: 网页版纯逻辑单测
         run: |
           set -euo pipefail
           node --test tools/test-core.mjs
+          node --test tools/test-build-web.mjs
 
       - name: 从 Markdown 重建网页（真相源是 题库/*.md）
         run: |

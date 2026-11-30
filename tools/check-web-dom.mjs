@@ -43,5 +43,41 @@ for (const [needle, want, full] of checks) {
   if (!ok) bad++;
   console.log((ok ? "OK  " : "FAIL") + " " + JSON.stringify(needle) + (full ? " [全文]" : " [DOM]") + " => " + got + "（期望 " + want + "）");
 }
-console.log(bad ? "FAIL " + bad + " 项" : "ALL OK (" + checks.length + " 项)");
+/* 数据级守卫：直接读渲染 DOM 里的 #bank-data JSON，逐题确认每条追问都带要点 */
+const dm = html.match(/<script id="bank-data" type="application\/json">([\s\S]*?)<\/script>/);
+let dataNote = "", dataOk = false, rawNote = "";
+if (!dm) {
+  dataNote = "DOM 里找不到 #bank-data JSON";
+} else {
+  let data = null;
+  try { data = JSON.parse(dm[1]); } catch (e) { dataNote = "JSON 解析失败：" + e.message; }
+  if (data) {
+    let pTotal = 0, pAns = 0;
+    const rawHits = [];
+    for (const q of data.questions || []) {
+      for (const p of q.probes || []) {
+        pTotal++;
+        const a = typeof p === "string" ? "" : (p.a || "");
+        if (a.trim()) pAns++;
+        /* 追问的 q/a 由 build-web 的 inline() 转义过，产物里不该再有原始标签。
+           on\w+= 这一条是刻意从严：宁可误报也不放行任何内联事件属性的苗头。 */
+        const blob = (typeof p === "string" ? p : (p.q || "") + " " + a);
+        if (/<\s*(script|iframe|object|embed)\b/i.test(blob) || /\son\w+\s*=/i.test(blob)) {
+          rawHits.push(q.id);
+        }
+      }
+    }
+    const totalOk = data.total === total;
+    dataOk = pTotal > 0 && pTotal === pAns && totalOk;
+    dataNote = "追问要点 " + pAns + "/" + pTotal + "，data.total=" + data.total + "（期望 " + total + "）";
+    rawNote = rawHits.length ? "发现原始标签 " + rawHits.length + " 处：" + rawHits.slice(0, 5).join(",") : "0 处";
+  }
+}
+if (!dataOk) bad++;
+console.log((dataOk ? "OK  " : "FAIL") + " 追问要点/题数 [数据级] => " + dataNote);
+const rawOk = rawNote === "0 处";
+if (!rawOk) bad++;
+console.log((rawOk ? "OK  " : "FAIL") + " 追问内容无原始标签 [数据级] => " + rawNote);
+
+console.log(bad ? "FAIL " + bad + " 项" : "ALL OK (" + (checks.length + 2) + " 项)");
 process.exit(bad ? 1 : 0);

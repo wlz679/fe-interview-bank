@@ -7,6 +7,7 @@
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseProbes } from "./lib/parse-probes.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BANK = join(ROOT, "题库");
@@ -201,10 +202,10 @@ for (const file of files) {
     const answerMd = aIdx === -1 ? "" : body.slice(aIdx + "**参考答案**".length, pIdx === -1 ? body.length : pIdx);
     const probeMd = pIdx === -1 ? "" : body.slice(pIdx + "**面试官追问**".length);
 
-    const probes = probeMd.split("\n")
-      .map((l) => l.match(/^\s*[-*]\s+(.+)$/))
-      .filter(Boolean)
-      .map((m) => inline(m[1].trim()));
+    /* 追问：顶层 bullet = 问题；缩进 bullet = 该问题的要点（与上一条追问一一对应）
+       要点统一写成「要点：xxx」，解析时去掉前缀，网页上只显示答案本身。
+       解析器在 tools/lib/parse-probes.mjs，tools/test-build-web.mjs 直接对它断言。 */
+    const probes = parseProbes(probeMd, inline);
 
     questions.push({
       id: id,

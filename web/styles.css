@@ -224,6 +224,27 @@ body{
 }
 .probe ol{counter-reset:probe}
 
+/* 追问要点：默认收起，点「看要点」展开 */
+.probe-item.has-a{margin-bottom:16px}
+.probe-q{
+  display:block; width:100%; padding:0; border:0; background:none;
+  font:inherit; color:inherit; line-height:1.8; text-align:left; cursor:pointer;
+}
+.probe-q:hover .probe-toggle,.probe-q:focus-visible .probe-toggle{
+  border-color:rgba(255,127,109,.6); color:var(--coral);
+}
+.probe-toggle{
+  display:inline-block; margin-left:8px; padding:1px 8px; vertical-align:2px;
+  border:1px solid var(--line); border-radius:99px; white-space:nowrap;
+  font:600 .66rem var(--mono); color:var(--faint);
+}
+.probe-a{
+  margin:9px 0 0; padding:11px 13px; border-left:2px solid rgba(255,127,109,.5);
+  border-radius:0 6px 6px 0; background:rgba(255,127,109,.06);
+  font-size:.92rem; line-height:1.85; color:var(--muted);
+}
+.probe-a[hidden]{display:none}
+
 /* ---------- 目录页 ---------- */
 .toc-title{margin-bottom:10px}
 .toc-intro{

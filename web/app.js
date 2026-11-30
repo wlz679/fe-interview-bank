@@ -85,11 +85,7 @@
     html.push('<div class="ans-head"><span>参考答案</span><span class="ans-tip">先出声答 3 分钟，再往下对照</span></div>');
     html.push('<div class="answer">' + q.answerHtml + '</div>');
     if (q.probes && q.probes.length) {
-      html.push('<div class="probe"><h5>面试官追问</h5><ol>');
-      q.probes.forEach(function (p, i) {
-        html.push('<li style="animation-delay:' + (60 + i * 70) + 'ms">' + p + '</li>');
-      });
-      html.push('</ol></div>');
+      html.push('<div class="probe"><h5>面试官追问</h5>' + C.probeHtml(q.probes) + "</div>");
     }
     html.push('</div>');
 
@@ -100,6 +96,21 @@
   function on(id, fn) {
     var el = document.getElementById(id);
     if (el) el.onclick = fn;
+  }
+
+  /* 追问要点：点「看要点」展开 / 收起（要点默认收起，不占首屏） */
+  function bindProbes() {
+    Array.prototype.forEach.call(stage.querySelectorAll(".probe-q"), function (btn) {
+      btn.onclick = function () {
+        var ans = btn.parentNode.querySelector(".probe-a");
+        if (!ans) return;
+        var open = btn.getAttribute("aria-expanded") === "true";
+        btn.setAttribute("aria-expanded", open ? "false" : "true");
+        ans.hidden = open;
+        var tg = btn.querySelector(".probe-toggle");
+        if (tg) tg.textContent = open ? "看要点" : "收起要点";
+      };
+    });
   }
 
   function bindStage(q) {
@@ -118,6 +129,7 @@
     });
     on("prev", function () { dispatch({ t: "step", d: -1 }, "top"); });
     on("next", function () { dispatch({ t: "step", d: 1 }, "top"); });
+    bindProbes();
   }
 
   function flash(btn, msg) {
