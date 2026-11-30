@@ -98,7 +98,7 @@
     if (el) el.onclick = fn;
   }
 
-  /* 追问要点：点「看要点」展开 / 收起（要点默认收起，不占首屏） */
+  /* 追问回答：点「看回答」展开 / 收起（回答默认收起，不占首屏） */
   function bindProbes() {
     Array.prototype.forEach.call(stage.querySelectorAll(".probe-q"), function (btn) {
       btn.onclick = function () {
@@ -108,7 +108,7 @@
         btn.setAttribute("aria-expanded", open ? "false" : "true");
         ans.hidden = open;
         var tg = btn.querySelector(".probe-toggle");
-        if (tg) tg.textContent = open ? "看要点" : "收起要点";
+        if (tg) tg.textContent = open ? "看回答" : "收起回答";
       };
     });
   }

@@ -220,7 +220,7 @@
       }
       return '<li class="probe-item has-a" style="animation-delay:' + delay + 'ms">' +
         '<button type="button" class="probe-q" aria-expanded="false">' + question +
-        '<span class="probe-toggle">看要点</span></button>' +
+        '<span class="probe-toggle">看回答</span></button>' +
         '<div class="probe-a" hidden>' + answer + "</div></li>";
     });
     return '<ol class="probe-list">' + items.join("") + "</ol>";

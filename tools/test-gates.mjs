@@ -151,7 +151,7 @@ function check(name, gate, mutate, marker) {
 
 /* 0) 对照组：未变异的副本，三道门禁必须全绿（否则下面的变异检出没有意义） */
 restore();
-for (const g of ["verify-bank.mjs", "verify-probe-align.mjs", "verify-probes-intact.mjs"]) {
+for (const g of ["verify-bank.mjs", "verify-probe-align.mjs", "verify-probes-intact.mjs", "verify-probe-dup.mjs"]) {
   const r = runGate(g, copy);
   results.push({ name: "对照组（干净副本）" + g, gate: g, code: r.code, marker: "exit=0", ok: r.code === 0, out: r.code === 0 ? "" : r.out.slice(0, 900) });
 }
@@ -207,17 +207,66 @@ check("要点正文不足 40 字", "verify-bank.mjs",
     () => "  - 要点：太短。")),
   "[追问要点]");
 
-/* 6) 要点正文超过 90 字 -> 题库校验必须红 */
-check("要点正文超过 90 字", "verify-bank.mjs",
+/* 6) 回答正文超过 220 字（回答档上限）-> 题库校验必须红 */
+check("回答正文超过 220 字", "verify-bank.mjs",
   () => writeChapter("01-JavaScript语言核心.md", mutateFirstAnswer(readFileSync(join(copy, "01-JavaScript语言核心.md"), "utf8"),
-    () => "  - 要点：" + "这里写一个很长的要点用于验证长度上限门禁".repeat(8))),
+    () => "  - 回答：" + "这里写一个很长的回答用于验证长度上限门禁".repeat(12))),
   "[追问要点]");
 
-/* 7) 要点缺「要点：」前缀 -> 题库校验必须红 */
-check("要点缺少「要点：」前缀", "verify-bank.mjs",
+/* 6b) 回答正文不足 180 字（回答档下限）-> 题库校验必须红 */
+check("回答正文不足 180 字", "verify-bank.mjs",
   () => writeChapter("01-JavaScript语言核心.md", mutateFirstAnswer(readFileSync(join(copy, "01-JavaScript语言核心.md"), "utf8"),
-    (old) => old.replace(/要点[:：]\s*/, ""))),
+    () => "  - 回答：太短了。")),
   "[追问要点]");
+
+/* 7) 把回答写成旧格式「要点：」前缀 -> 题库校验必须红（旧档只收 40~90 字，200 字回答会出界） */
+check("回答被写成旧格式「要点：」前缀", "verify-bank.mjs",
+  () => writeChapter("01-JavaScript语言核心.md", mutateFirstAnswer(readFileSync(join(copy, "01-JavaScript语言核心.md"), "utf8"),
+    (old) => old.replace(/回答[:：]\s*/, "要点："))),
+  "[追问要点]");
+
+/* 7b) 回答缺少「回答：」前缀 -> 题库校验必须红 */
+check("回答缺少「回答：」前缀", "verify-bank.mjs",
+  () => writeChapter("01-JavaScript语言核心.md", mutateFirstAnswer(readFileSync(join(copy, "01-JavaScript语言核心.md"), "utf8"),
+    (old) => old.replace(/(要点|回答)[:：]\s*/, ""))),
+  "[追问要点]");
+
+/* 7c) 把一条回答复制成另一条（张冠李戴）-> 重复检测必须红 */
+check("回答被复制成另一条", "verify-probe-dup.mjs",
+  () => {
+    const text = readFileSync(join(copy, "13-CSS与样式工程.md"), "utf8");
+    const lines = text.split("\n");
+    const idxs = [];
+    for (let i = 0; i < lines.length; i++) if (/^\s{2,}[-*]\s+回答：/.test(lines[i])) idxs.push(i);
+    if (idxs.length < 2) throw new Error("找不到两条回答");
+    const srcLine = lines[idxs[0]];
+    const prefix = srcLine.match(/^(\s{2,}[-*]\s+回答：)/)[1];
+    lines[idxs[1]] = prefix + srcLine.slice(srcLine.indexOf("回答：") + 3);
+    writeChapter("13-CSS与样式工程.md", lines.join("\n"));
+  },
+  "重复");
+
+/* 7d) 把一条回答「六成相似」地复制成另一条 -> 重复检测必须红（0.75 阈值抓不到这一档） */
+check("回答被部分复制成另一条（相似度约 0.5）", "verify-probe-dup.mjs",
+  () => {
+    const text = readFileSync(join(copy, "13-CSS与样式工程.md"), "utf8");
+    const lines = text.split("\n");
+    const idxs = [];
+    for (let i = 0; i < lines.length; i++) if (/^\s{2,}[-*]\s+回答：/.test(lines[i])) idxs.push(i);
+    if (idxs.length < 2) throw new Error("找不到两条回答");
+    const srcLine = lines[idxs[0]];
+    const prefix = srcLine.match(/^(\s{2,}[-*]\s+回答：)/)[1];
+    const body = srcLine.slice(srcLine.indexOf("回答：") + 3);
+    const pool = "策略工厂抽象单例观察者装饰代理适配外观建造命令状态责任链模板中介备忘迭代组合享元桥接访问解释器";
+    let k = 0;
+    const perturbed = body.replace(/[\u4e00-\u9fa5]/g, (c) => {
+      k++;
+      return k % 6 === 0 ? pool[(k * 7) % pool.length] : c;
+    });
+    lines[idxs[1]] = prefix + perturbed;
+    writeChapter("13-CSS与样式工程.md", lines.join("\n"));
+  },
+  "重复");
 
 /* 8) 追问原句改一个字 -> 原句比对必须红 */
 check("追问原句被改动", "verify-probes-intact.mjs",

@@ -59,10 +59,15 @@ const BANNED_FACTS = [
 
 const MIN_ANSWER_CHARS = 450;  // 答案正文（剔除代码块）的中文字符下限
 const MIN_TOTAL = 600;        // 正文 + 代码块的总字符下限（约为全库总长中位数的一半）
-const MIN_PROBE_ANSWER_CN = 40; // 每条追问的要点最少中文字数（内容规格：40~90 字）
-const MAX_PROBE_ANSWER_CN = 90; // 每条追问的要点最多中文字数
+/* 追问回答的字数按前缀分档：试点期「回答：」与「要点：」并存（扩写前是 40~90 字的要点档），
+   全量扩写完成后「要点」档归零，届时把该档标记为废弃即可，不必再改门禁逻辑。 */
+const PROBE_BANDS = {
+  "回答": { min: 180, max: 220 },
+  "要点": { min: 40, max: 90 },
+};
 let total = 0;
 let problems = [];
+const bandCount = {};   // 追问回答前缀分布：「回答」=180~220 字档，「要点」=40~90 字档
 
 for (const [file, expectN] of Object.entries(EXPECT)) {
   const p = join(BANK_DIR, file);
@@ -109,24 +114,25 @@ for (const [file, expectN] of Object.entries(EXPECT)) {
 
     /* 追问要点：顶层 bullet 是追问，缩进 bullet 是该追问的要点，必须一一对应且非空 */
     const probeLines = (body.split("**面试官追问**")[1] ?? "").split("\n");
-    let probeN = 0, ansN = 0, ansShort = 0, ansLong = 0, ansNoPrefix = 0;
+    let probeN = 0, ansN = 0, ansShort = 0, ansLong = 0, ansBadPrefix = 0;
     for (const line of probeLines) {
       if (/^[-*]\s+\S/.test(line)) { probeN++; continue; }
       const sub = line.match(/^\s{2,}[-*]\s+(.+)$/);
-      if (sub) {
-        ansN++;
-        /* 「要点：」是格式标记，不算正文字数；缺前缀要报错 */
-        const ansBody = sub[1].replace(/^要点[:：]\s*/, "");
-        if (ansBody === sub[1]) ansNoPrefix++;
-        const cn = (ansBody.match(/[\u4e00-\u9fa5]/g) || []).length;
-        if (cn < MIN_PROBE_ANSWER_CN) ansShort++;
-        if (cn > MAX_PROBE_ANSWER_CN) ansLong++;
-      }
+      if (!sub) continue;
+      ansN++;
+      /* 前缀是格式标记，不算正文字数；前缀缺失或非法要报错 */
+      const m = sub[1].match(/^(回答|要点)[:：]\s*([\s\S]*)$/);
+      if (!m) { ansBadPrefix++; continue; }
+      const band = PROBE_BANDS[m[1]];
+      bandCount[m[1]] = (bandCount[m[1]] || 0) + 1;
+      const cn = (m[2].match(/[\u4e00-\u9fa5]/g) || []).length;
+      if (cn < band.min) ansShort++;
+      if (cn > band.max) ansLong++;
     }
-    if (probeN !== ansN) problems.push(`[追问要点] ${b.id} 追问 ${probeN} 条、要点 ${ansN} 条，必须一一对应`);
-    if (ansNoPrefix) problems.push(`[追问要点] ${b.id} 有 ${ansNoPrefix} 条要点缺少「要点：」前缀`);
-    if (ansShort) problems.push(`[追问要点] ${b.id} 有 ${ansShort} 条要点中文不足 ${MIN_PROBE_ANSWER_CN} 字`);
-    if (ansLong) problems.push(`[追问要点] ${b.id} 有 ${ansLong} 条要点中文超过 ${MAX_PROBE_ANSWER_CN} 字`);
+    if (probeN !== ansN) problems.push(`[追问要点] ${b.id} 追问 ${probeN} 条、回答 ${ansN} 条，必须一一对应`);
+    if (ansBadPrefix) problems.push(`[追问要点] ${b.id} 有 ${ansBadPrefix} 条回答缺少「回答：」或「要点：」前缀`);
+    if (ansShort) problems.push(`[追问要点] ${b.id} 有 ${ansShort} 条回答字数低于所属档位下限`);
+    if (ansLong) problems.push(`[追问要点] ${b.id} 有 ${ansLong} 条回答字数高于所属档位上限`);
   });
 
   const fences = (raw.match(/\`\`\`/g) || []).length;
@@ -149,6 +155,7 @@ if (process.env.MCB_BANK_DIR) {
 
 console.log(`题库文件：${Object.keys(EXPECT).length} 个`);
 console.log(`题目总数：${total}`);
+console.log(`追问回答前缀分布：${Object.entries(bandCount).map(([k, v]) => k + "=" + v).join(" ") || "（无）"}`);
 if (problems.length) {
   console.log(`\n发现问题 ${problems.length} 条：`);
   problems.slice(0, 80).forEach((x) => console.log("  - " + x));

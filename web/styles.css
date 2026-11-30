@@ -224,7 +224,7 @@ body{
 }
 .probe ol{counter-reset:probe}
 
-/* 追问要点：默认收起，点「看要点」展开 */
+/* 追问回答：默认收起，点「看回答」展开 */
 .probe-item.has-a{margin-bottom:16px}
 .probe-q{
   display:block; width:100%; padding:0; border:0; background:none;
@@ -239,7 +239,7 @@ body{
   font:600 .66rem var(--mono); color:var(--faint);
 }
 .probe-a{
-  margin:9px 0 0; padding:11px 13px; border-left:2px solid rgba(255,127,109,.5);
+  margin:10px 0 0; padding:13px 16px; border-left:2px solid rgba(255,127,109,.5);
   border-radius:0 6px 6px 0; background:rgba(255,127,109,.06);
   font-size:.92rem; line-height:1.85; color:var(--muted);
 }

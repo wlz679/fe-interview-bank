@@ -18,11 +18,14 @@
  * 词项：ASCII 标识符（>=3 字符）+ 中文 2-gram；题级用全库题级 IDF 加权，
  *      探针级再按「被同题多条追问共享的词」降权（共享词不具区分度）。
  *
- * 阈值来自全库标定（可复算脚本：node tools/calibrate-probe-align.mjs）：
- *   规则 A：干净库最大组级次高余量 0.209（已知假阳性：Q02-012 与 Q02-013 正文互相引用），
- *           整章错位一题时每章最强组级次高余量最小 0.486 => 阈值取 0.25（安全余量 0.041）。
- *   规则 B：干净库最大互惠成对增益 0.149（修复前是 0.824，即 Q08-019 的真 bug，已修），
- *           同题内两条互换时 17 章全部可检出 => 阈值取 0.35（安全余量 0.201）。
+ * 阈值来自全库标定（可复算脚本：node tools/calibrate-probe-align.mjs）。
+ * 2026-11-30 追问扩写为 180~220 字完整回答后重新标定过一次：
+ *   规则 A：干净库最大组级次高余量 0.158（已知假阳性：Q02-012 与 Q02-013 正文互相引用），
+ *           整章错位一题时每章最强组级次高余量最小 0.209 => 阈值取 0.20（安全余量 0.042）。
+ *           阈值 0.25 时只有 15/17 章可检出，降到 0.20 恢复 17/17，单题级位移检出率
+ *           从 36% 升到 48.5%；0.16 以下干净库开始出现告警，故不取更低。
+ *   规则 B：干净库最大互惠成对增益 0.000（扩写前是 0.149），
+ *           同题内两条互换时 17 章全部可检出 => 阈值取 0.35（安全余量 0.350）。
  * 阈值是标定值不是拍脑袋值：改阈值必须同时重跑
  *   node tools/calibrate-probe-align.mjs   （阈值来源与检出率）
  *   node tools/test-gates.mjs               （改坏能报错）
@@ -33,7 +36,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-export const THRESHOLDS = { A_MARGIN: 0.25, A_VOTES: 2, B_GAIN: 0.35 };
+export const THRESHOLDS = { A_MARGIN: 0.2, A_VOTES: 2, B_GAIN: 0.35 };
 export const NEIGHBOURS = [-2, -1, 1, 2]; // 只与邻近题比较：错位最常见就是整体位移一题
 
 const STOP = new Set(["the","and","for","this","that","with","not","you","are","from","has","have","was","were","can","but","all","use","get","set","new","one","two","way","let","its","out","how","why","what","when","where","which","who"]);

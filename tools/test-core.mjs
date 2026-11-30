@@ -231,8 +231,8 @@ test("19 probeHtml：空/缺省返回空串；无要点只渲染问题；有要�
   assert.equal((withA.match(/class="probe-a"/g) || []).length, 1);
   assert.equal((withA.match(/class="probe-q"/g) || []).length, 1);
   assert.ok(withA.includes('aria-expanded="false"'), "要点默认收起");
-  assert.ok(withA.includes("hidden"), "要点默认隐藏");
-  assert.ok(withA.includes("看要点"), "要有展开入口");
+  assert.ok(withA.includes("hidden"), "回答默认隐藏");
+  assert.ok(withA.includes("看回答"), "要有展开入口");
   assert.ok(withA.includes("要点一。"), "要点文本要在");
 });
 

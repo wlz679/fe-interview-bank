@@ -50,7 +50,16 @@ test("5 多余的缩进 bullet 不会顶掉已有要点", () => {
   assert.equal(p[0].a, "答案。");
 });
 
-test("6 真实题库：每条追问都解析出非空要点（不写死条数，条数由 verify-bank 守）", () => {
+test("7 两种前缀都能剥掉；没有前缀时原文保留", () => {
+  const a = parseProbes("- 问题？\n  - 回答：答案。", (s) => s);
+  assert.equal(a[0].a, "答案。");
+  const b = parseProbes("- 问题？\n  - 要点：旧格式。", (s) => s);
+  assert.equal(b[0].a, "旧格式。");
+  const c = parseProbes("- 问题？\n  - 没有前缀的正文。", (s) => s);
+  assert.equal(c[0].a, "没有前缀的正文。");
+});
+
+test("6 真实题库：每条追问都解析出非空回答（不写死条数，条数由 verify-bank 守）", () => {
   const dir = join(ROOT, "题库");
   const files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
   let probes = 0, withAnswer = 0;

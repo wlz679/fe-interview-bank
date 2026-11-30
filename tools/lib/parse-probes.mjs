@@ -1,5 +1,5 @@
 /**
- * 追问解析：顶层 bullet = 追问原句；缩进 bullet = 该追问的要点（一—对应）。
+ * 追问解析：顶层 bullet = 追问原句；缩进 bullet = 该追问的回答（一—对应）。
  * 单独成模块，是为了能被 tools/test-build-web.mjs 直接断言——
  * build-web.mjs 本身是「一跑就写产物」的脚本，不便被单测导入。
  *
@@ -15,7 +15,7 @@ export function parseProbes(probeMd, render) {
     if (top) {
       probes.push({ q: r(top[1].trim()), a: "" });
     } else if (sub && probes.length && !probes[probes.length - 1].a) {
-      probes[probes.length - 1].a = r(sub[1].trim().replace(/^要点[:：]\s*/, ""));
+      probes[probes.length - 1].a = r(sub[1].trim().replace(/^(回答|要点)[:：]\s*/, ""));
     }
   }
   return probes;
