@@ -178,6 +178,12 @@ check("要点注入「结论同上：」", "verify-bank.mjs",
     (old) => "  - 要点：" + padCn("结论同上：补充说明这里的取舍与边界条件", 40))),
   "[占位符]");
 
+/* 3c) 占位符「结论同上？」-> 题库校验必须红（问句式占位，第三轮复核点出的残余缺口） */
+check("要点注入「结论同上？」", "verify-bank.mjs",
+  () => writeChapter("01-JavaScript语言核心.md", mutateFirstAnswer(readFileSync(join(copy, "01-JavaScript语言核心.md"), "utf8"),
+    (old) => "  - 要点：" + padCn("结论同上？补充说明这里的取舍与边界条件", 40))),
+  "[占位符]");
+
 /* 4) 删掉一条要点 -> 题库校验必须红 */
 check("删掉一条要点", "verify-bank.mjs",
   () => {
