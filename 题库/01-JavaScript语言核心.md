@@ -1,6 +1,6 @@
 # 第 01 章 JavaScript 语言核心与运行时
 
-> 本章共 22 题，覆盖：近年新增语言特性（Iterator Helpers、Promise.try、Set 运算方法、RegExp.escape、Array.fromAsync、显式资源管理）、作用域与闭包、this 的四种绑定规则、事件循环与任务队列（宏任务/微任务/rAF/requestIdleCallback、Node 与浏览器的差异）、模块系统（ESM 与 CJS、动态 import、import.meta、顶层 await、循环依赖、Tree-shaking 可行性）、Proxy 与 Reflect、Symbol 与迭代协议、生成器与异步迭代器、解构与参数默认值、尾调用优化与栈溢出、原型链与 class、垃圾回收与内存泄漏、类型转换与相等性陷阱、Number 浮点精度、正则安全与 ReDoS、structuredClone 与深拷贝的取舍。建议投入 6~8 小时，其中第 07/08/09/21 题是执行顺序类陷阱题，建议先自己推一遍再对照答案。
+> 本章共 28 题，覆盖：近年新增语言特性（Iterator Helpers、Promise.try、Set 运算方法、RegExp.escape、Array.fromAsync、显式资源管理）、作用域与闭包、this 的四种绑定规则、事件循环与任务队列（宏任务/微任务/rAF/requestIdleCallback、Node 与浏览器的差异）、模块系统（ESM 与 CJS、动态 import、import.meta、顶层 await、循环依赖、Tree-shaking 可行性）、Proxy 与 Reflect、Symbol 与迭代协议、生成器与异步迭代器、解构与参数默认值、尾调用优化与栈溢出、原型链与 class、垃圾回收与内存泄漏、类型转换与相等性陷阱、Number 浮点精度、正则安全与 ReDoS、structuredClone 与深拷贝的取舍。建议投入 6~8 小时，其中第 07/08/09/21 题是执行顺序类陷阱题，建议先自己推一遍再对照答案。
 
 ---
 

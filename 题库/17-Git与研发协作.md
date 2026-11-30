@@ -20,6 +20,44 @@
 
 有一个反直觉的取舍：把大量精力记 `git log` 的选项参数是低效的，把精力放在"冲突怎么解"和"reset/revert/rebase 各自改了什么"上才是高回报的。前者查帮助五分钟，后者决定你出线上事故时是三分钟止血还是半小时手忙脚乱。
 
+把上面三层的判断落到参数级别，才是能直接抄的清单。第一档是日常提交与同步，真正的差别不在命令名字而在参数：同步时用 `git fetch --prune` 而不是裸 `git fetch`，前者会顺手删掉远端已经删掉的 remote-tracking 分支，否则本地会一直留着 origin/feature-x 这种已经消失的分支，切过去才发现。`git fetch` 只更新 remote-tracking 分支，不碰工作区和暂存区，所以它是零风险的观察动作；真正会把两条历史拧在一起的是 `git pull`——它默认走 merge，会在你的分支上凭空造出一个 merge commit，所以合并远端优先用 `git pull --rebase`，等价于 fetch 之后再 rebase，把你的提交重放到远端最新之上。`git add -p` 按 hunk 暂存的意义也不只是方便，它把「全量格式化」和「功能改动」拆成两个提交，这是后面 bisect、cherry-pick、revert 都能干净操作的前提；而 `git commit --amend --no-edit` 改上次提交的说明，它会改写那一次提交的 SHA，所以只能在未 push 时用。
+
+第二档是救火与回退，核心差别在 reset 的三档力度上，这是全 Git 最容易误操作的一处：`git reset --soft <sha>` 只移动 HEAD，改动完整留在暂存区；`git reset --mixed <sha>` 是默认档，额外清空暂存区但工作区文件还在；`git reset --hard <sha>` 连工作区一起覆盖，未提交的改动直接消失，属于不可逆操作，Git 也不保证找得回来。救火的固定顺序是先给锚点、再回退、最后验证：先 `git branch backup-before-reset` 留一个可 checkout 回来的分支，再挑回退手段，最后 `git log --oneline -5` 看一眼新历史、`git status -sb` 确认工作区干净。回退手段的优先级按场景分：改动已经 push 过、别人可能基于它继续工作，用 `git revert <sha>` 生成反向提交，历史不变最安全；改动只在本地、想拆掉最后一次提交，用 `git reset --soft HEAD~1`；要摘一个别的分支上的修复，用 `git cherry-pick -x <sha>`，`-x` 把来源 SHA 写进提交信息便于日后追溯；要回退的是一个 merge commit，则必须带 `git revert -m 1 <merge-sha>` 指定保留哪个父提交，漏掉 `-m` 会直接冲突或产生错误结果。
+
+第三档是排查与定位，目标是先把范围缩小再动手。定位某几行是谁改的用 `git blame -L 20,40 <file>`；找某个字符串是哪次提交加进来的用 `git log -S"关键字"`（pickaxe），找符合某个正则的改动用 `git log -G"正则"`；文件改过名要加 `--follow` 才能追到改名前的历史。找回归用 `git bisect start`，标好 `git bisect good` 与 `git bisect bad` 之后二分，能写自动化判定脚本时用 `git bisect run <script>`，它会自动跑每一版并收敛到第一个坏提交，用完必须 `git bisect reset` 回到原分支，否则 HEAD 会一直停在二分中间态。对比改动有一个高频错：`git diff main..feature` 比较的是两个分支尖端快照的差异，`git diff main...feature` 比较的才是「feature 相对共同祖先」的净改动，要看一个 PR 到底改了什么必须用三点号。
+
+下面这张表是新人最容易踩的坑和对应处置，面试时能直接背出来：
+
+| 高频坑 | 症状 | 对应命令 |
+| --- | --- | --- |
+| 裸 `git pull` 造出意外 merge commit | 历史里多出一条 Merge branch | 改用 `git pull --rebase`，或 `git config --global pull.rebase true` 设为默认 |
+| `git push` 被拒 non-fast-forward | 远端已有新提交 | 先 `git fetch` 再 `git status -sb` 看 ahead/behind，然后 `git pull --rebase` |
+| `git reset --hard` 丢了未提交的改动 | 工作区被清空 | 事前 `git stash` 或 `git branch backup`；事后**无法**用 `git reflog` 找回——reflog 只记录指针移动，找不回被丢弃的未提交改动 |
+| 在已 push 的分支上 `rebase` 或 `commit --amend` | 别人拉取后历史对不上 | 用 `git push --force-with-lease`，不要用 `--force` |
+| `git stash pop` 冲突 | 改动合不回去 | pop 失败时 stash 仍在列表里，冲突解决后再 `git stash drop` |
+| 删分支后悔 | 分支不见了 | `git reflog` 找回 SHA，再 `git branch <name> <sha>` 重建 |
+| 误用 `git checkout -- <file>` | 工作区改动被覆盖 | 不可逆，事前 `git diff > patch` 留底；`git restore` 同理 |
+| `git bisect` 完忘了退出 | HEAD 停在二分中间态 | `git bisect reset` |
+| `git clean -fd` 删掉未跟踪文件 | 本地临时文件没了 | 先 `git clean -nd` 预演，确认后再删 |
+| 分支删不掉 | `git branch -d` 报未合并 | 先合并或记下 SHA，确认无用后 `git branch -D` |
+
+```bash
+# 线上误覆盖：先给锚点，再回退，别先 reset --hard
+git fetch origin
+git log --oneline -5 origin/main          # 确认远端现在的 HEAD
+git branch backup-before-reset            # 锚点：任何时候都能 checkout 回来
+git revert <bad-sha>                      # 首选：生成反向提交，历史不变
+
+# 改错了还没 push：按需要选 reset 的力度
+git reset --soft HEAD~1                   # 撤销提交，改动留在暂存区
+git reset --mixed HEAD~1                  # 再清空暂存区，工作区还在
+git reflog                                # reset --hard 之后靠它找回提交
+git reset --hard <sha-from-reflog>
+
+# 已 push 且必须改写历史时
+git push --force-with-lease               # 比 --force 安全：远端有新提交时会拒绝
+```
+
 **面试官追问**
 - 线上代码被覆盖了，你第一反应敲哪条命令，能在十秒内给出可回滚的锚点？
 - 你用过 `git worktree` 吗，它解决了什么 `git stash` 解决不了的问题？
@@ -37,7 +75,9 @@
 
 真正的内容冲突有这些形态：双方改了同一文件的同一区域；一方删除、一方修改（modify/delete）；一方改名、一方改了内容（rename/modify）；文件与目录互换（一边把 foo 变成文件，另一边把 foo 变成目录）；三方合并的共同祖先不可用（criss-cross merge，两边都从同一 base 各自合过一次，Git 找不到唯一祖先）。二进制文件、LFS 文件、子模块指针变化也表现为冲突，但它们不是文本冲突，Git 无法自动合并，只能人工选一边。
 
-另外有一大类根本不是内容冲突，却常被误报为冲突：CRLF 与 LF 混用。如果没配 `.gitattributes` 统一行尾，一行改动会让整个文件在 diff 里全变，Git 认为两边都改了全文，于是"整文件冲突"。这类冲突的正确解法是修配置而不是改代码：```bash
+另外有一大类根本不是内容冲突，却常被误报为冲突：CRLF 与 LF 混用。如果没配 `.gitattributes` 统一行尾，一行改动会让整个文件在 diff 里全变，Git 认为两边都改了全文，于是"整文件冲突"。这类冲突的正确解法是修配置而不是改代码：
+
+```bash
 # .gitattributes
 * text=auto eol=lf
 ```
@@ -64,7 +104,9 @@
 
 先给结论：这三个词里只有 branch 是 Git 自身的概念，clone 和 fork 描述的是不同层面的"复制"，判断时先问一句"复制的是仓库还是目录"。clone 是本地操作，把一个远端仓库完整复制到你机器上，得到的是包含全部历史和全部远程引用的完整仓库；branch 是在一个仓库内部创建的一条可移动的提交指针，本身不复制任何文件，创建成本几乎为零；fork 则是托管平台（GitHub、GitLab 等）提供的服务端操作，在平台侧为你的账号创建一份上游仓库的副本。
 
-在协作链路里，fork 的位置在"没有上游写权限"这一环。典型的开源贡献流程是：fork 出自己账号下的副本，用 clone 把这个副本拉到本地，在本地开 feature 分支开发，改完 push 回自己的 fork，然后从自己的 fork 向上游开 Pull Request。这个流程里必须维护两个远程：origin 指向自己的 fork，upstream 指向原始仓库。日常 `git pull` 默认从 origin 拉，会拿到的是你自己的副本而不是上游的新提交——这是新手最常见的困惑来源。所以 fork 模式下要显式配置：```bash
+在协作链路里，fork 的位置在"没有上游写权限"这一环。典型的开源贡献流程是：fork 出自己账号下的副本，用 clone 把这个副本拉到本地，在本地开 feature 分支开发，改完 push 回自己的 fork，然后从自己的 fork 向上游开 Pull Request。这个流程里必须维护两个远程：origin 指向自己的 fork，upstream 指向原始仓库。日常 `git pull` 默认从 origin 拉，会拿到的是你自己的副本而不是上游的新提交——这是新手最常见的困惑来源。所以 fork 模式下要显式配置：
+
+```bash
 git remote add upstream https://github.com/original/repo.git
 git fetch upstream
 git log --oneline master..upstream/master
@@ -96,13 +138,17 @@ git log --oneline master..upstream/master
 
 合并策略这一层要分清。默认情况下，如果你的分支是远端的直接后代，pull 会做 fast-forward——分支指针直接指过去，不产生新提交，历史是一条直线。这在主干开发下是想要的（保持线性），但会丢掉"这条分支被合入过"的痕迹。`--no-ff` 强制生成一个合并节点，代价是历史里多一个提交，收益是可以用 `git log --merges` 精确追踪哪些改动是通过哪条分支合进来的，回滚时也能整条分支地定位。发布分支、长期维护的 release 分支通常值得付出这个成本。
 
-推荐姿势是先看再合：```bash
+推荐姿势是先看再合：
+
+```bash
 git fetch origin
 git log --oneline HEAD..origin/main      # 远端有、我没有的
 git log --oneline origin/main..HEAD      # 我有、远端没有的
 git diff --stat HEAD origin/main
 ```
-看完差异再决定合并还是变基，这样冲突是"预期内的"而不是"突袭"。同时要检查配置：```bash
+看完差异再决定合并还是变基，这样冲突是"预期内的"而不是"突袭"。同时要检查配置：
+
+```bash
 git config --get pull.rebase
 git config --get pull.ff
 ```
@@ -127,9 +173,13 @@ CI 协作上还有一条经验：不要在 CI 里写 `git pull`。流水线应�
 
 历史差异具体看。merge 之后，`git log --graph` 上能看到 feature 分支从 main 分出去、在某个点汇合，合并节点有两个 parent，这个节点记录了"这些改动来自哪条线"，审计和按分支回滚都靠它。rebase 之后是一条直线，每个提交的 hash 都变了，因为 hash 里包含父提交，父提交变了，hash 必然变。线性历史的好处是 bisect、diff、code review 都更省心，坏处是丢失了分支之间的来源信息。
 
-必须用 rebase 的场景：自己的 feature 分支提交很碎，需要用交互式 rebase 整理成"一个提交做一件事"；提交信息写错了要改写；想把 feature 分支挪到主干最新之上再开 PR，让 diff 干净；或者本地落后主干太多，需要 rebase 而不是 merge 以免历史图里多出一堆交叉。交互式 rebase 的标准用法是 ```bash
+必须用 rebase 的场景：自己的 feature 分支提交很碎，需要用交互式 rebase 整理成"一个提交做一件事"；提交信息写错了要改写；想把 feature 分支挪到主干最新之上再开 PR，让 diff 干净；或者本地落后主干太多，需要 rebase 而不是 merge 以免历史图里多出一堆交叉。交互式 rebase 的标准用法是
+
+```bash
 git rebase -i HEAD~5
-```，编辑器里把 pick 改成 squash（合并并保留 message）、fixup（合并并丢弃 message）、reword（改 message）、edit（停下改代码）、drop（删掉）。这几乎是个人分支整理的万能工具，比 reset 加 recommit 干净得多，因为中途还能用 `git rebase --abort` 全身而退。
+```
+
+编辑器里把 pick 改成 squash（合并并保留 message）、fixup（合并并丢弃 message）、reword（改 message）、edit（停下改代码）、drop（删掉）。这几乎是个人分支整理的万能工具，比 reset 加 recommit 干净得多，因为中途还能用 `git rebase --abort` 全身而退。
 
 必须用 merge 的场景：提交已经推送到共享仓库并被他人 clone 或拉取；需要保留合并痕迹以便审计；主干整合他人分支；维护 release 分支。危险边界必须说清楚：已经 push 的提交不要 rebase。原因是 rebase 会生成新 SHA，别人的仓库里旧 SHA 仍在，推送新 SHA 后 Git 会认为你覆盖了远端历史，别人再拉会得到重复提交，审计链也断了。实在需要改写共享分支，只能用 `git push --force-with-lease` 而不是 `--force`——前者会在远端有别人新提交时拒绝推送，是防覆盖的最后一道闸。
 
@@ -150,13 +200,15 @@ git rebase -i HEAD~5
 
 先给结论：reset 改写分支指针，把"某些提交从历史里消失"，代价是这些提交的 SHA 失效、引用丢失；revert 不改写任何已有提交，而是生成一个新提交，用反向补丁把某次改动抵消掉，历史保持线性可审计。所以本地未推送的提交用 reset，已经推给别人的提交用 revert，这条规则几乎覆盖所有场景。
 
-reset 有三个模式，区别在于移动指针时对索引和工作树做什么。`--soft` 只移动 HEAD，索引与工作树原样保留，改动全部还在暂存区，适合"想重新组织最后一次提交的内容或 message"。`--mixed`（默认）移动 HEAD 并把索引重置到 HEAD，改动回到未暂存状态但文件内容还在，适合"想重新挑哪些要提交"。`--hard` 额外把工作树也重置，未提交的修改直接消失，不可恢复，是最危险的那个。记忆方式是：soft 退得最浅，hard 退得最深。因为 `--hard` 删掉的内容只在对象库里还留着的时候才能找回，而找回靠的是 reflog。
+reset 有三个模式，区别在于移动指针时对索引和工作树做什么。`--soft` 只移动 HEAD，索引与工作树原样保留，改动全部还在暂存区，适合"想重新组织最后一次提交的内容或 message"。`--mixed`（默认）移动 HEAD 并把索引重置到 HEAD，改动回到未暂存状态但文件内容还在，适合"想重新挑哪些要提交"。`--hard` 额外把工作树也重置，未提交的修改直接消失，不可恢复，是最危险的那个。记忆方式是：soft 退得最浅，hard 退得最深。这里必须把两类「后悔药」分清：`--hard` 丢掉的是**未提交的工作区改动**，这类内容不进对象库、reflog 里也没有，事后**无法找回**；reflog 能救的是被 reset 掉的**提交**（它记录的是 HEAD 与分支指针的移动历史）。
 
 revert 的价值在于它符合"已发布历史不可改写"的原则。线上出事故要回滚一个功能时，正确做法是 `git revert <sha>`，它生成一个内容相反的新提交，走正常的评审、CI、发布流程，历史上留下"我们曾经上线过又撤回了"的完整记录。这在需要向客户或监管交代的场景里是硬要求。注意 revert 一个 merge commit 需要额外参数 `git revert -m 1 <merge-sha>`，`-m 1` 表示以第一个父提交为基准计算反向补丁，选错会把不该撤的内容一起撤掉，这是回滚二次事故的高发点，动手前务必先本地演练并 diff。
 
 不丢别人的提交，具体到操作上：动手前先 `git fetch`，然后用 `git log --oneline origin/main..HEAD` 看清楚你打算回退的区间里有没有别人的提交。只要区间里有别人的提交，就说明这个提交不是"你一个人的"，绝不能 reset 掉；此时正确解法是 revert 掉你自己那个提交，而不是把整个区间截断。团队里已经 push 的分支，永远不要 reset。
 
-reflog 是救场工具。它记录本地 HEAD 和分支指针的每一次移动，包括被 reset 掉的那些提交的位置：```bash
+reflog 是救场工具。它记录本地 HEAD 和分支指针的每一次移动，包括被 reset 掉的那些提交的位置：
+
+```bash
 git reflog                       # 找到事故前的那条记录
 git reset --hard <sha>          # 或 git switch -c recover/<name> <sha>
 ```
@@ -179,7 +231,9 @@ git reset --hard <sha>          # 或 git switch -c recover/<name> <sha>
 
 先给结论：stash 是"临时把工作区改动收进对象库，换一个干净工作区"的工具，它的定位是几分钟以内的临时周转，不是跨天的存放所。围绕这个定位，坑基本都能推出来。
 
-基本命令序列：```bash
+基本命令序列：
+
+```bash
 git stash push -m "调试半截的登录逻辑"   # 收起改动
 git stash list                        # 看有哪些
 git stash show -p stash@{1}            # 看某个 stash 的完整 diff
@@ -272,13 +326,17 @@ HEAD 是引用不是内容。正常情况下 `.git/HEAD` 里存的是 `ref: refs
 
 第一步是最便宜的止血：如果当初上线时留了特性开关（feature flag），把开关关掉，秒级生效，不需要改代码、不需要发版、不需要动任何历史。这是所有事故剧本里成本最低的一条，前提是发布时有意识地留开关——所以"发布前列出这次改动涉及哪些开关"应该是常规动作。
 
-第二步是需要发版才能生效时的回滚，用 revert。定位要撤的提交：```bash
+第二步是需要发版才能生效时的回滚，用 revert。定位要撤的提交：
+
+```bash
 git fetch origin
 git log --oneline --graph origin/release/1.2 -20
 ```
 如果那个功能是单个提交，`git revert <sha>` 会生成一个反向提交，改动走正常的评审、CI、发版流程。如果是多个提交合并进来的分支，撤销整个合入更干净：`git revert -m 1 <merge-sha>`，`-m 1` 表示以第一个父提交（通常是主干）为基准计算反向补丁。这里是回滚事故的二次事故高发点——`-m` 的取值理解错了会连带撤掉别的功能，所以规矩是：本地先演练一次，`git diff HEAD~1 HEAD` 看清到底撤了什么，再推。
 
-第三步是 cherry-pick，定位完全不同：它不是"撤销"，而是"把一个已经修好的提交搬到另一条线上"。典型场景是主干上已经修好了 bug，但线上跑的是 release/1.2 分支的旧版本，需要把这个 hotfix 摘过去：```bash
+第三步是 cherry-pick，定位完全不同：它不是"撤销"，而是"把一个已经修好的提交搬到另一条线上"。典型场景是主干上已经修好了 bug，但线上跑的是 release/1.2 分支的旧版本，需要把这个 hotfix 摘过去：
+
+```bash
 git switch release/1.2
 git cherry-pick <hotfix-sha>
 ```
@@ -286,7 +344,9 @@ cherry-pick 会生成新的 SHA（父提交不同），所以要用 `git cherry-
 
 第四步是 reset，属于最后手段。`git reset --hard <上一个好提交>` 加 `git push --force-with-lease` 会把分支指针整体往回拨，会丢弃区间内的所有提交。只在两种情况下使用：分支完全私有且确定无人拉取；或者必须彻底抹掉已经泄露的密钥——但即便如此，删掉历史不等于密钥失效，密钥必须同时轮换，而且所有已克隆过的人仍然持有旧历史。
 
-保证不丢别人的提交，关键动作在动手之前：```bash
+保证不丢别人的提交，关键动作在动手之前：
+
+```bash
 git fetch origin
 git log --oneline origin/release/1.2..HEAD   # 确认要回退的区间里没有别人的提交
 ```
@@ -309,7 +369,9 @@ git log --oneline origin/release/1.2..HEAD   # 确认要回退的区间里没有
 
 先给结论：`git bisect` 是用二分查找在提交区间里找出"第一个引入问题的提交"，前提是问题具有单调性——一旦坏就一直坏。用得好它能把"两百个提交里找那个坏蛋"从几小时缩到十来次判定；但它有明确的前提条件和运行成本，不是万能搜索。
 
-标准流程：```bash
+标准流程：
+
+```bash
 git bisect start
 git bisect bad <已知出问题的提交>
 git bisect good <已知正常的提交>
@@ -320,7 +382,9 @@ git bisect reset         # 结束后回到原分支
 ```
 复杂度是 log2(n)：区间里有一千个提交，大约十次判定就能定位。
 
-真正把它用出价值的是自动化判定。写一个脚本，测试通过返回 0、失败返回非 0，然后交给 `git bisect run`：```bash
+真正把它用出价值的是自动化判定。写一个脚本，测试通过返回 0、失败返回非 0，然后交给 `git bisect run`：
+
+```bash
 git bisect run npm run test:regression
 git bisect run ./scripts/check-bundle-size.sh
 ```

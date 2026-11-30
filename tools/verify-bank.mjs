@@ -5,7 +5,7 @@
  * 校验项：
  *   1. 每章题数与题号连续性
  *   2. 每题三段结构齐全：考察点 / 参考答案 / 面试官追问
- *   3. 每题答案正文（剔除代码块）中文字符数 >= 400
+ *   3. 每题答案正文（剔除代码块）中文字符数 >= 450，且正文 + 代码块总长 >= 600
  *   4. 占位符扫描（TBD/TODO/待补充/同上/略/XXX/待定 等）
  *   5. 空代码块 / 未闭合围栏 / BOM
  *   6. 事实基线外版本号扫描（React 20 等编造版本）
@@ -22,15 +22,15 @@ const EXPECT = {
   "01-JavaScript语言核心.md": 28,
   "02-TypeScript类型系统.md": 20,
   "03-浏览器原理与Web平台.md": 25,
-  "04-性能优化与可观测性.md": 22,
-  "05-构建与工程化.md": 25,
+  "04-性能优化与可观测性.md": 24,
+  "05-构建与工程化.md": 28,
   "06-React深入.md": 29,
   "07-Vue深入.md": 27,
   "08-前端架构设计.md": 20,
-  "09-Node-BFF与服务端协作.md": 23,
+  "09-Node-BFF与服务端协作.md": 25,
   "10-跨端与桌面端.md": 19,
   "11-AI应用前端工程.md": 28,
-  "12-协作-故障-面试实战.md": 23,
+  "12-协作-故障-面试实战.md": 33,
   "13-CSS与样式工程.md": 22,
   "14-网络协议与HTTP.md": 20,
   "15-算法与数据结构.md": 20,
@@ -45,7 +45,8 @@ const BANNED_FACTS = [
   /Angular\s*17/,
 ];
 
-const MIN_ANSWER_CHARS = 400;
+const MIN_ANSWER_CHARS = 450;  // 答案正文（剔除代码块）的中文字符下限
+const MIN_TOTAL = 600;        // 正文 + 代码块的总字符下限（约为全库总长中位数的一半）
 let total = 0;
 let problems = [];
 
@@ -66,6 +67,9 @@ for (const [file, expectN] of Object.entries(EXPECT)) {
   if (cur) blocks.push(cur);
 
   if (blocks.length !== expectN) problems.push(`[题数] ${file}: 实际 ${blocks.length}，期望 ${expectN}`);
+  const intro = raw.match(/^>\s*本章共\s*(\d+)\s*题/m);
+  if (!intro) problems.push(`[章首题数] ${file}: 缺少章首「本章共 N 题」说明，无法核对题数`);
+  else if (Number(intro[1]) !== blocks.length) problems.push(`[章首题数] ${file}: 章首写 ${intro[1]}，实际 ${blocks.length}`);
   total += blocks.length;
 
   const prefix = file.slice(0, 2);
@@ -80,6 +84,8 @@ for (const [file, expectN] of Object.entries(EXPECT)) {
     const noCode = answer.replace(/\`\`\`[\s\S]*?\`\`\`/g, "");
     const cn = (noCode.match(/[\u4e00-\u9fa5]/g) || []).length;
     if (cn < MIN_ANSWER_CHARS) problems.push(`[字数] ${b.id} 答案中文字符 ${cn} < ${MIN_ANSWER_CHARS}`);
+    const totalLen = cn + (answer.match(/```[\s\S]*?```/g) || []).reduce((s, c) => s + c.length, 0);
+    if (totalLen < MIN_TOTAL) problems.push(`[总长] ${b.id} 正文+代码 ${totalLen} < ${MIN_TOTAL}`);
     const ph = body.match(PLACEHOLDER);
     if (ph) problems.push(`[占位符] ${b.id} 命中 ${[...new Set(ph)].slice(0, 3).join(",")}`);
     for (const re of BANNED_FACTS) {
@@ -90,6 +96,11 @@ for (const [file, expectN] of Object.entries(EXPECT)) {
 
   const fences = (raw.match(/\`\`\`/g) || []).length;
   if (fences % 2 !== 0) problems.push(`[围栏] ${file} 代码围栏数 ${fences} 为奇数，未闭合`);
+  lines.forEach((line, li) => {
+    const t = line.trim();
+    if (!t.includes("```")) return;
+    if (!/^```[a-zA-Z0-9]*$/.test(t)) problems.push("[围栏] " + file + ":" + (li + 1) + " 代码围栏必须独占一行（只能是三个反引号，或三个反引号加语言标记），否则渲染器会吞掉行尾正文");
+  });
 }
 
 const merged = join(ROOT, "前端面试题库-全.md");

@@ -139,7 +139,7 @@ test("11 tocOf：全部按章分组；单章一组", () => {
   assert.deepEqual(one[0].items.map((x) => x.id), ["Q02-001"]);
 });
 
-test("11b 真实题库（从 web/index.html 提取）：17 组 375 条，品牌 2026 / 375", (t) => {
+test("11b 真实题库（从 web/index.html 提取）：17 组 392 条，品牌 2026 / 392", (t) => {
   const file = resolve(ROOT, "web/index.html");
   if (!existsSync(file)) { t.skip("web/index.html 不存在，先 node tools/build-web.mjs"); return; }
   const html = readFileSync(file, "utf8");
@@ -148,8 +148,8 @@ test("11b 真实题库（从 web/index.html 提取）：17 组 375 条，品牌 
   const data = JSON.parse(m[1]);
   const groups = C.tocOf(C.initial(), data);
   assert.equal(groups.length, 17);
-  assert.equal(groups.reduce((n, g) => n + g.items.length, 0), 375);
-  assert.equal(C.brandText(data), "2026 / 375");
+  assert.equal(groups.reduce((n, g) => n + g.items.length, 0), 392);
+  assert.equal(C.brandText(data), "2026 / 392");
 });
 
 test("12 tocHtml：行数、光标 aria-current、全部分组标题、单章章头", () => {

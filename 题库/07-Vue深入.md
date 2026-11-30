@@ -1,6 +1,6 @@
 # 第 07 章 Vue 深入
 
-> 本章共 22 题，覆盖：Vue 3.5 稳定能力与 3.6 rc 的 Vapor Mode（opt-in、编译期直写 DOM、不建 VNode 不做树 diff）、alien-signals 重构后的 @vue/reactivity、Proxy 响应式与依赖收集触发、ref/reactive/computed/watch/watchEffect 的差异与 flush 时机、effectScope 与组件卸载时的副作用清理、模板编译（静态提升、block tree、patch flag）、Patch 算法与 diff 策略、组件通信（props/emit/v-model/slot）与作用域插槽、provide/inject 的适用边界、Pinia 状态设计与持久化、组合式函数与自定义指令的抽象边界、Vue Router 与 SSR/CSR、hydration 与不匹配处理、Nuxt 的数据获取与渲染模式、Teleport/Suspense/Transition、Vue 与 React 的选型及编译期优化路线的取舍、测试与性能度量。建议投入 8 小时。
+> 本章共 27 题，覆盖：Vue 3.5 稳定能力与 3.6 rc 的 Vapor Mode（opt-in、编译期直写 DOM、不建 VNode 不做树 diff）、alien-signals 重构后的 @vue/reactivity、Proxy 响应式与依赖收集触发、ref/reactive/computed/watch/watchEffect 的差异与 flush 时机、effectScope 与组件卸载时的副作用清理、模板编译（静态提升、block tree、patch flag）、Patch 算法与 diff 策略、组件通信（props/emit/v-model/slot）与作用域插槽、provide/inject 的适用边界、Pinia 状态设计与持久化、组合式函数与自定义指令的抽象边界、Vue Router 与 SSR/CSR、hydration 与不匹配处理、Nuxt 的数据获取与渲染模式、Teleport/Suspense/Transition、Vue 与 React 的选型及编译期优化路线的取舍、测试与性能度量。建议投入 8 小时。
 
 ---
 
@@ -21,6 +21,71 @@ Vapor Mode 的定位：默认情况下 3.6 仍然走 VDOM 路径。要用 Vapor�
 3.6 的另一个变化是把 `@vue/reactivity` 换成基于 alien-signals 的实现。alien-signals 是一套面向细粒度响应式的信号实现思路，特点是按需订阅加紧凑的标记结构，把依赖追踪做得更精确，目标是减少过度触发。Vue 把核心重写换过去，但 ref/reactive/computed/watch 的公开 API 保持不变，迁移成本基本为零。这是典型的"内部实现换代、外部契约不变"。
 
 能不能上生产：可以，但要按实验特性对待。我会用三条判断：一，业务模板结构是否稳定（Vapor 最怕运行时才决定结构）；二，团队是否接受了调试方式的变化（Vapor 下没有可遍历的 VNode 树，devtools 表现、错误栈、部分社区工具链需要重新评估）；三，是否有兜底路径（Vapor 组件和 VDOM 组件可以混用，`vaporInteropPlugin` 就是干这个的，所以能按模块灰度而不是全量切换）。Nuxt 4.6 已经支持 Vapor，在 Nuxt 项目里做灰度的成本比纯 Vite 项目更低。
+
+怎么自己测出差异、怎么读源码确认
+
+差异不能靠文档背，得自己测。三个层次，从便宜到贵。
+
+编译产物层最省事：构建完直接 grep `createVNode`。默认 VDOM 构建必然命中；开了 Vapor 的那份如果几乎不命中（只剩 interop 边界上的少量残留），说明这条链路确实走了 Vapor 路径。十几秒出结论，先做这一步再谈别的。
+
+运行时层要一个能量化的探针。同一段细粒度更新逻辑在两种构建下各跑一遍，比 perUpdate 和产物体积：
+
+```ts
+// runtime/probe.ts —— 同一份模板，VDOM 构建与 Vapor 构建各挂一次
+import { createApp, nextTick, ref } from 'vue';
+
+export async function probeUpdates(ticks = 2000) {
+  const n = ref(0);
+  const App = {
+    setup: () => ({ n }),
+    template: `<div><span>{{ n }}</span><em>{{ n }}</em></div>`,
+  };
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const app = createApp(App);
+  app.mount(host);
+
+  const t0 = performance.now();
+  for (let i = 0; i < ticks; i++) {
+    n.value++;
+    await nextTick();
+  }
+  const total = performance.now() - t0;
+
+  app.unmount();
+  host.remove();
+  return { ticks, total: +total.toFixed(1), perUpdate: +(total / ticks).toFixed(3) };
+}
+```
+
+这个数字只在“结构静态 + 细粒度更新频繁”的场景下有意义。纯展示页两种模式几乎一样，别拿它当 Vapor 收益的通用结论；列表整体替换的场景，收益也会被数据结构本身的拷贝成本吃掉。
+
+源码层该读什么：Vapor 的收益不来自“diff 变快”，而来自“没有 diff”，所以要看的不是 patch 算法，而是编译器对同一个 AST 节点到底吐出了什么——一条路径产出 VNode 构造调用，另一条直接产出改 DOM 的语句，两者在编译器里是分开的两段代码。响应式侧的换代发生在 `@vue/reactivity` 内部，公开 API 没变，所以升级前后的 ref/reactive 行为差异只能靠现有单测兜底，读文档读不出来。
+
+还有一条要在切之前确认：Vapor 组件在 devtools 里不再有一棵可遍历的 VNode 树，组件树与源码不同构。团队排障高度依赖 devtools，这个习惯断了必须先有新方案，否则上线后“组件为什么重渲染了”会变成无解问题。
+
+迁移影响面与升级回归清单
+
+最容易踩的坑不在代码，在版本范围。`package.json` 里写 `^3.5.0`，caret 允许 minor 升级，3.6 正式版发布后，一次 `npm update`、一次 lockfile 被重建（CI 上删缓存重装，或别的依赖升级连带刷新），vue 就从 3.5 跳到 3.6，不需要任何人改代码。rc 反而不会被 `^3.5.0` 匹配到——semver 的预发布规则要求范围里显式声明同版本号的 prerelease——所以试 rc 必须显式写版本号，升级器不会偷偷装 rc，但正式版会偷偷升。想留在 3.5 就锁 `~3.5.x`，想主动升就显式改版本，并在 changelog 里写清为什么。
+
+真正要评估的影响面有五类：
+
+1. 依赖 VNode 树的东西。序列化 VNode 的组件快照测试、vue-test-utils 通过 wrapper 访问内部实例、按组件层级写的 E2E 选择器、devtools 的组件树可视化——Vapor 下这四样都要重新确认。
+2. interop 边界。JSX 与渲染函数写的组件仍是 VDOM，Vapor 父组件引用它们时每次更新都要跨边界同步，边界密集的页面收益会被同步成本吃掉。
+3. 第三方库。直接依赖 `vue` 包内部实现（非公开导出路径）的库，升级后可能拿到不同实现，升级前先查上游是否已适配。
+4. 运行时动态性。动态组件名、依赖 props 的 v-if 分支、动态 slot 这类“运行时才决定结构”的写法在 Vapor 下要改写，这是真正的改造工作量，加个标记省不掉。
+5. SSR 与 hydration。Vapor 与服务端渲染的组合要单独验证，hydration 不匹配的表现和排查路径都和 VDOM 不一样。
+
+升到 3.6 的回归清单，逐条打勾：
+
+- 单测全绿，重点盯响应式：props 解构、`watch` 的 flush 时机、`onWatcherCleanup` 的触发顺序、`computed` 的缓存失效、`useId` 在 SSR 与客户端是否一致、`defineExpose` 的类型推断（用 vue-tsc 跑一遍）。
+- 快照与结构断言：所有序列化 VNode 的快照要么迁成 DOM 断言，要么确认它落在 interop 边界内仍然成立。
+- E2E：依赖组件文本层级和 DOM 结构的用例重跑，Vapor 产出的 DOM 层次可能与源码不同。
+- 视觉回归：截图做像素级对比，Vapor 与 VDOM 的渲染结果应当一致，不一致是 bug 而不是可接受的差异。
+- 性能基线：用上面的 probe 在升级前后各跑一次，同时量首屏和一次高频更新场景，收益不显著就说明这个页面不值得开 Vapor。
+- 灰度与回退：Vapor 与 VDOM 可混用，所以按路由或按模块灰度，出问题把该模块的 `vapor` 标记去掉即可回退——这条回退路径要先演练过一次，别等出事才第一次试。
+
+取舍的边界就一句话：Vapor 的收益集中在“结构静态 + 更新细粒度”的界面，代价（调试方式变化、工具链要重新评估、interop 边界成本）是全局的。所以该问的不是“Vapor 好不好”，而是“这个页面的更新热点是否落在模板的细粒度绑定上”。
 
 **面试官追问**
 - 3.6 换成 alien-signals 之后，`computed` 的求值时机和缓存失效策略变了吗？为什么"API 不变"不等于"内部行为不变"？

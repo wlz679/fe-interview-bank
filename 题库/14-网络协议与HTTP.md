@@ -193,6 +193,30 @@ async function submitOrder(payload) {
 
 坑有三个。第一，跨域时加自定义头（比如 x-token）会触发预检，而预检失败的表现常常被误判成「接口挂了」。第二，「用 X-Requested-With 区分 AJAX 请求」是历史做法，现在更规范的是看 Sec-Fetch-Mode 或 Content-Type。第三，前端指望加一个 X-Forwarded-For 来拿到真实 IP 是无效的——那只是请求头，服务端完全可以忽略；真实 IP 必须由处在正确位置的可信代理来写。
 
+更精确的清单值得单独记一份，因为「哪些头脚本设不了」和「哪些头跨域要预检」是两套规则，混着排查一定会跑偏。Fetch 规范里的 forbidden request-header names 是写死的 21 个名字，字节大小写不敏感匹配：Accept-Charset、Accept-Encoding、Access-Control-Request-Headers、Access-Control-Request-Method、Connection、Content-Length、Cookie、Cookie2、Date、DNT、Expect、Host、Keep-Alive、Origin、Referer、Set-Cookie、TE、Trailer、Transfer-Encoding、Upgrade、Via。除此之外凡是 proxy- 前缀和 sec- 前缀的头一律禁止；X-HTTP-Method、X-HTTP-Method-Override、X-Method-Override 这三个，只有当值里含 CONNECT、TRACE、TRACK 这些禁用方法时才被判禁。两个高频误解要纠正：一是 User-Agent，规范里其实早已没有它（早年才有），但 Chrome 在 Fetch 请求里仍会把它静默丢掉，所以别赌这个差异；二是 Referer，它确实在名单里，可浏览器并没有完全接管它，`fetch(url, { referrer })` 这个选项能改掉它。最关键的行为特征是「静默丢弃」——脚本设了禁用头既不报错也不抛异常，控制台干干净净，请求照发，只是那个头不在里面。
+
+名单之外另有一层判定叫 CORS-safelisted request header，只有 Accept、Accept-Language、Content-Language、Content-Type、Range 五个能跨域时不经预检直接发出去，而且都带附加条件：Content-Type 的 MIME 类型只能是 application/x-www-form-urlencoded、multipart/form-data、text/plain 三者之一，Range 只能是单个字节范围，头值长度不能超过 128，Accept 与 Content-Type 的值里还不能含控制字符与特殊符号。除此之外任何自定义头（比如 x-token）都会让浏览器先发一条 OPTIONS 预检，服务端没在 Access-Control-Allow-Headers 里点名就不放行，业务代码根本执行不到。所以「接口 500」和「预检被拦」在控制台里长得几乎一样，区别只在 Network 面板里有没有多出一条 OPTIONS。
+
+验证某个头到底能不能设，别猜，做可复现的实验。思路是让服务端把收到的请求头原样回显，再对比「你设置的」和「服务端收到的」：
+
+```js
+// /api/echo 需要把收到的请求头原样回显
+async function probe(name, value) {
+  const res = await fetch('/api/echo', { headers: { [name]: value } });
+  const echo = await res.json();
+  const sent = echo.headers[name.toLowerCase()];
+  console.log(name, '=>', sent ?? '未发出（浏览器静默丢弃）');
+}
+
+probe('Host', 'evil.example.com');   // 名单内：静默丢弃，控制台无报错
+probe('Content-Length', '0');        // 名单内：静默丢弃
+probe('X-Trace-Id', 'abc-123');       // 名单外：正常发出，跨域时会多一条 OPTIONS 预检
+```
+
+DevTools 那边是三条固定动作。一，看请求详情里的 Request Headers，不要看 view source——view source 显示的是你在代码里写了什么，Request Headers 显示的才是浏览器真正发出的字节，两者对不上就说明头被吃了。二，勾上 Preserve log 再按 Type 过滤，把 OPTIONS 预检单独拎出来，配合它的响应里 Access-Control-Allow-Headers 判断究竟是哪个头没被放行。三，用 fetch 直连跑一次，服务端回显里查不到该头、控制台又没有红色报错，这就是「静默丢弃」的判定特征。
+
+代理层追加的头浏览器侧根本看不到，只能从服务端往回查。典型现象是后端拿到的客户端 IP 永远是 CDN 出口 IP，日志里用户的地域分布全挤在几个网段上。排查按三步走：先在浏览器 Network 里确认请求本身没有 X-Forwarded-For、Via、Forwarded 这些头——浏览器不会发它们，看到的就一定是代理加的；再用 curl 绕过 CDN 直接打源站，看这批头还在不在，有就是 Nginx 加的，没有就是 CDN 加的；最后改对应那一层的配置，Nginx 查 proxy_set_header 与 set_real_ip_from，CDN 查回源是否透传以及回源 Host/SNI 的设置。真正的坑在信任边界：X-Forwarded-For 是客户端可以伪造的，而代理默认把新值追加在已有值后面，于是同一个头里可能出现「用户伪造值, CDN 节点, Nginx 看到的 CDN IP」这样一串，正确做法是只认最右侧一跳——Nginx 里用 set_real_ip_from 限定死 CDN 网段，再用 real_ip_header 指定取哪个头。三个头并存时更要想清楚以谁为准：Forwarded 是 RFC 7239 定义的标准格式，Via 每经过一跳追加一个节点，X-Real-IP 是 Nginx 自己的单值约定，X-Forwarded-For 可以多跳累积；服务端各写各的，日志就对不上账，前端排查这类问题第一步应该问「你们读的是哪个头、信任哪一跳」。
+
 **面试官追问**
 - 为什么想知道用户的真实 IP，在前端加 X-Forwarded-For 没有用？
 - 哪些请求头跨域时不在预检白名单里？

@@ -1,6 +1,6 @@
 # 第 09 章 Node、BFF 与服务端协作
 
-> 本章共 18 题，覆盖：Node.js 26 的新能力与年度发布节奏、事件循环与 libuv、Streams 背压、SSR 实现路径、BFF 分层与职责边界、SSE 流式透传与线上排查、HTTP 缓存与 stale-while-revalidate、Redis 缓存一致性、幂等与重试、API 设计与版本演进、错误码规范与可观测性、服务端渲染的安全、容器化与部署、Serverless 与边缘计算、前后端契约与 Mock 策略。建议投入 6 小时。
+> 本章共 25 题，覆盖：Node.js 26 的新能力与年度发布节奏、事件循环与 libuv、Streams 背压、SSR 实现路径、BFF 分层与职责边界、SSE 流式透传与线上排查、HTTP 缓存与 stale-while-revalidate、Redis 缓存一致性、幂等与重试、API 设计与版本演进、错误码规范与可观测性、服务端渲染的安全、容器化与部署、Serverless 与边缘计算、前后端契约与 Mock 策略、接口协议选型（REST / GraphQL / gRPC-web / SSE / WebSocket 的边界与代价）、BFF 的缓存与一致性（缓存分层、穿透击穿雪崩、stale-while-revalidate、幂等与限流的配合顺序）。建议投入 6.5 小时。
 
 ---
 
@@ -1014,6 +1014,347 @@ export async function refresh(oldRefreshToken) {
 - 黑名单、白名单、版本号三种撤销方案各自适合什么场景，代价分别是什么？
 - refresh token 轮换里的重放检测是怎么发现泄露的，为什么发现后要作废整个 family？
 - 401 和 403 分别对应哪类问题，为什么前端要区分 `token_expired` 和 `token_invalid`？
+
+---
+
+### Q09-024. BFF 和后端服务之间的接口协议该怎么选？REST、GraphQL、gRPC-web、SSE、WebSocket 的边界和代价分别是什么？
+
+**考察点**：五种协议的通信模型与典型场景，选型维度（接口数量与变更频率、字段组合爆炸程度、实时性方向、客户端类型与运行环境、团队后端栈约束），GraphQL 的 N+1 与缓存穿透，REST 的过度取与多次往返，gRPC 的浏览器原生支持与调试门槛，SSE 的连接数与代理缓冲，WebSocket 的重连与鉴权，渐进式演进与常见误用
+
+**参考答案**
+
+先给结论：BFF 到后端服务这一段的协议选择，说到底是两个问题——组合逻辑放在谁身上，连接生命周期由谁承担。浏览器那一侧的选择（SSE / WebSocket / WebTransport 的连接层选型）在这一层会重新出现一次，但视角不同：这里评的是 BFF 进程和它下游服务之间的链路。
+
+先把五种协议的通信模型摆平，很多误用都源于模型搞错。
+
+REST 是「资源 + 方法 + 状态码」的请求-响应模型，一次调用一个 URL。方法语义给出幂等性基线：GET/HEAD 约定安全，PUT/DELETE 约定幂等，POST 不幂等——POST 必须配幂等键兜底。代价是资源粒度固定，字段组合要靠接口设计者预先枚举。
+
+GraphQL 是「单 endpoint + 类型化 schema + 客户端声明字段」的请求-响应模型。它真正解决的是字段组合爆炸和跨资源聚合：客户端只声明需要的字段，服务端只返回那些字段，还能在一次请求里跨资源取数。它不是推送协议，也不提供实时性。
+
+gRPC-web 是 gRPC 在浏览器侧的变体：契约由 `.proto` 定义，消息用 protobuf 二进制编码，服务端到服务端走 HTTP/2 多路复用，浏览器侧走 HTTP/1.1 的 gRPC-web 帧并由网关转译。它的核心收益是契约强度和二进制效率。
+
+SSE 是服务端到客户端的单向推送，形态上就是一个普通 HTTP 响应，body 为 `text/event-stream`，浏览器 EventSource 内建断线重连并用 `Last-Event-ID` 续传。
+
+WebSocket 是握手升级后的全双工长连接。浏览器 API 不带重连，也不带鉴权续期。
+
+选型维度要给五条可判定的，而不是凭感觉。
+
+第一，接口数量与变更频率。接口稳定、变更慢，用 REST；如果每加一个页面字段就要后端改一个接口，说明接口是按页面而不是按资源切分的，该上聚合层或 GraphQL。
+
+第二，字段组合爆炸程度。组合只有十几个字段，REST 完全够；组合呈乘法级增长（同一批实体在不同页面要不同投影），GraphQL 的收益才出现。
+
+第三，实时性方向。只有服务端到客户端，SSE 就够；需要客户端高频上行（协同编辑、语音上行、指针位置）才需要 WebSocket。
+
+第四，客户端类型与运行环境。BFF 的下游可能是第三方开放接口（受限于 HTTP/JSON、跨域和证书），也可能是内网服务；对外开放的场景 gRPC 基本出局。
+
+第五，团队后端栈的约束。Java / Spring Cloud 体系别为了「更先进」上 gRPC；Go 生态加已有 Envoy 才考虑 gRPC-web；没有人维护 schema 治理和查询白名单就别上 GraphQL。
+
+代价逐个说。
+
+GraphQL 的代价有四。第一是 N+1：resolver 里直接查库，列表 50 条就变成 51 次查询。必须靠 DataLoader 按请求批次合并，而且 DataLoader 要挂在请求上下文上，放模块级全局会跨请求串数据。第二是缓存穿透：GraphQL 查询是 POST 加请求体，CDN 和浏览器缓存按 URL 存不住，聚合结果几乎无法被共享缓存复用，等于主动放弃了 HTTP 缓存这层防护。要补回来只能靠 persisted queries（把查询串白名单化后变成可缓存 URL）或者在 BFF 侧自建一层规范化缓存。第三是复杂度攻击与越权：嵌套深度、别名批量、fragment 都能放大查询成本和拉取量，入口必须有深度、复杂度、字段数限制。第四是治理责任转移到前端契约：字段可见性、权限、脱敏全靠 schema 约定，漏一个 resolver 就是数据泄漏。
+
+REST 的代价有四：过度取（返回 50 个字段前端只用 3 个）和欠取（为了少一次往返把多个资源塞进一个巨型接口）；多次往返（聚合 5 个资源要么串行叠延迟，要么前端并发带来连接数、限流、错误处理复杂度）；接口碎片化让字段级变更也要考虑已发布客户端；以及过度取反过来扩大了安全面——多返回的字段里可能有本来就不该给这个用户看的。
+
+gRPC 的代价有四：浏览器没有原生 gRPC，必须由 Envoy 或网关做 grpc-web 到 gRPC 的转译，多一跳就多一套配置和一个故障域，转译层的超时、连接池、熔断都要单独配；调试门槛高，浏览器 DevTools 看不了二进制帧，要靠 grpcurl 一类工具且服务端要开 reflection，联调体验远不如 REST；很多网关和 CDN 对 HTTP/2 支持是降级或半支持的，多路复用的收益可能拿不到，反而白白承担复杂协议成本；契约变更（改字段号、删字段）需要 proto 规则和 code review 纪律兜着。
+
+SSE 的代价有四：一客户端一条长连接，文件描述符、内存、连接数上限都是硬约束，百万级在线要靠网关和 fd 调优；代理缓冲会毁掉实时性，nginx 的 `proxy_buffering` 和 CDN 的响应缓冲会把推送攒住，表现成「实时接口变成一次性返回」，网关层必须显式关缓冲；原生 EventSource 不能自定义请求头，鉴权只能塞 cookie 或 query，或者改用 fetch 加 ReadableStream 自己解帧；它没有双向能力，客户端上行必须另开一条 HTTP 通道。
+
+WebSocket 的代价有四：重连完全自己写，指数退避加抖动加序号加去重加断线补拉，浏览器 API 一件都不提供；鉴权续期，握手时带的 token 会在长连接存活期内过期，要设计续期消息或定期重连，而凭证放 query 会被日志和中间代理记录；多实例下连接落在哪个实例决定了谁能给它推消息，需要会话共享（Redis pub/sub）或者粘性会话；运维成本最高，网关、监控、容量规划都要单独一套。
+
+渐进式策略：默认 REST 起手，把「前端一次页面要多个资源」的问题交给 BFF 做服务端聚合（并行调用再组合成一个响应），这是成本最低的一步。当组合复杂度继续上升、并且有多个客户端（Web、移动、小程序）各自要不同投影时，再在 BFF 前面加一层 GraphQL 且只做读聚合，写仍然走 REST。内部服务之间如果已有 protobuf 生态，再逐步把内部调用换成 gRPC。这条路径的好处是每一步都能回退，而且 GraphQL 只出现在读聚合这一个位置，爆炸半径可控。
+
+BFF 层做协议转换的隐藏成本要算清楚：在 BFF 里把 gRPC 转成 REST，或者把 GraphQL 转 REST，等于自己实现一层网关。错误码映射（gRPC status 到 HTTP status 是一张需要维护的映射表，不是恒等映射）、超时与取消的传递（下游还在跑要不要掐掉）、Trace 上下文透传、鉴权信息在两种元数据形态之间搬运、重试与幂等语义在两种协议里的差异，每一种都要有回归测试。每加一种转换，就多一份语义要养。
+
+三个最常见的误用。第一，把 WebSocket 当消息队列：它是连接级通道，没有持久化、没有投递确认、没有消费组、没有死信，进程重启或客户端断线，消息就没了；要可靠投递得配 Redis Streams 或 Kafka 这类有日志的中间件，WebSocket 只负责把消息送到在线客户端。第二，把 GraphQL 当数据库直连：resolver 里直接写 SQL，看起来少一层，实际是把 N+1、权限绕过、schema 无法演进三个问题一次买齐；正确姿势是 resolver 只调领域服务或仓储接口，批处理放在 DataLoader 层。第三，用 SSE 或轮询硬撑双向交互，或者反过来用 REST 长轮询在 BFF 里模拟 WebSocket；判据是上行数据是否高频、是否与下行强相关。
+
+```js
+// 选型结果固化成配置，别散落在 if/else 里
+export const UPSTREAM = {
+  'GET /api/products/:id':  { proto: 'rest',      upstream: 'https://catalog.internal' },
+  'GET /api/home':          { proto: 'graphql',   upstream: 'https://gateway.internal/graphql' },
+  'POST /api/orders':       { proto: 'grpc-web',  upstream: 'https://order.internal' },
+  'GET /api/notifications': { proto: 'sse',       upstream: 'https://notify.internal/stream' },
+  'GET /api/chat':          { proto: 'websocket', upstream: 'wss://chat.internal/ws' },
+};
+```
+
+```js
+import { parse, visit } from 'graphql';
+
+// GraphQL 的两个硬约束：深度 + 复杂度，入口先拦住再谈别的
+const MAX_DEPTH = 7;
+const MAX_FIELDS = 200;
+
+export function measureDepth(doc) {
+  let depth = 0;
+  let max = 0;
+  visit(doc, {
+    Field: {
+      enter() { depth += 1; if (depth > max) max = depth; },
+      leave() { depth -= 1; },
+    },
+  });
+  return max;
+}
+
+export function countFields(doc) {
+  let n = 0;
+  visit(doc, { Field() { n += 1; } });
+  return n;
+}
+
+export function assertQueryAllowed(query, { maxDepth = MAX_DEPTH, maxFields = MAX_FIELDS } = {}) {
+  const doc = parse(query);
+  const depth = measureDepth(doc);
+  if (depth > maxDepth) throw new Error('query too deep: ' + depth);
+  const fields = countFields(doc);
+  if (fields > maxFields) throw new Error('query too complex: ' + fields);
+  return doc;
+}
+```
+
+```js
+import DataLoader from 'dataloader';
+
+// N+1 的正解：把同一批请求里同一 resolver 的多次取数合并成一次查询。
+// DataLoader 必须挂在请求上下文上，不能放模块级全局，否则跨请求串数据。
+export function createLoaders(db) {
+  const userById = new DataLoader(async (ids) => {
+    const rows = await db.query('select id, name from users where id = any($1)', [ids]);
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.map((id) => byId.get(id) ?? null);
+  });
+  return { userById };
+}
+```
+
+```js
+// gRPC-web binary 帧：[1 字节 flag][4 字节大端 length][消息体]
+// flag 0x00 = 消息，0x80 = trailers（0x01 表示消息体经过压缩）
+export function encodeGrpcWebFrame(message, { compress = false } = {}) {
+  const body = Buffer.isBuffer(message) ? message : Buffer.from(message);
+  const frame = Buffer.allocUnsafe(5 + body.length);
+  frame.writeUInt8(compress ? 0x01 : 0x00, 0);
+  frame.writeUInt32BE(body.length, 1);
+  body.copy(frame, 5);
+  return frame;
+}
+
+// 浏览器直连网关时通常用 grpc-web-text（base64），网关再转原生 gRPC
+export function encodeGrpcWebText(message) {
+  return encodeGrpcWebFrame(message).toString('base64');
+}
+
+function parseTrailers(body) {
+  const out = {};
+  for (const line of body.toString('ascii').split('\r\n')) {
+    const i = line.indexOf(':');
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+
+export function decodeGrpcWebFrames(buf) {
+  const out = { messages: [], trailers: null };
+  let off = 0;
+  while (off + 5 <= buf.length) {
+    const flag = buf.readUInt8(off);
+    const len = buf.readUInt32BE(off + 1);
+    const body = buf.subarray(off + 5, off + 5 + len);
+    if (flag & 0x80) out.trailers = parseTrailers(body);
+    else out.messages.push(body);
+    off += 5 + len;
+  }
+  return out;
+}
+```
+
+**面试官追问**
+- GraphQL 查询走 POST 导致 CDN 基本缓存不了，你在 BFF 里做聚合时怎么既保住可缓存性又不引入 N+1？
+- 浏览器访问 gRPC 必须过网关转译，多出来的那一跳在延迟和故障定位上怎么算？为什么不让浏览器直连后端 gRPC？
+- WebSocket 断了要重连，这期间 token 可能已经过期，你的重连与鉴权方案是什么？拿 WebSocket 当消息队列用会具体丢哪些东西？
+
+---
+
+### Q09-025. BFF 的缓存与一致性怎么设计？Redis 缓存策略、stale-while-revalidate、幂等与限流怎么互相配合？
+
+**考察点**：缓存分层与失效成本（CDN / BFF 本地内存 / Redis / 数据库），缓存键规范化，空值缓存与逻辑过期与随机 TTL 与热点预热，SWR 的实现与适用条件，一致性边界与版本号兜底，幂等键与缓存键的 TTL 关系，限流与熔断的落层，故障时的降级优先级
+
+**参考答案**
+
+先给结论：缓存、幂等、限流不是三个独立开关，而是同一条请求链路上互相牵制的三段。链路的正确顺序是：认证 → 限流 → 幂等查 → 缓存查 → 回源 → 幂等写回。顺序错了，性能问题和正确性问题会一起冒出来。前面几题分别讲过 HTTP 缓存语义、Redis 一致性手段、幂等与重试，这一题把它们放到同一条链路上，回答「怎么互相配合、边界在哪、故障时先保什么」。
+
+先分层。四层的延迟与失效成本完全不是一回事。
+
+CDN 延迟最低（就近边缘），但失效最慢最粗：只能按整条 URL purge，还有传播延迟，通常只能靠 TTL 兜。适合公开、可分享、变更频率低的静态化结果，不适合带用户态的响应。
+
+BFF 进程内内存（LRU/Map）延迟最低——微秒级、无网络往返——但每个实例一份，扩容即冷启动，失效只能靠广播通知，跨实例天然不一致。适合同实例内重复率高、数据体积不大、可容忍秒级不一致的热点。
+
+Redis 延迟是一个网络往返（同机房亚毫秒级），全局共享，可以精确删 key、可以 pub/sub 广播失效，是跨实例一致性的主力层。代价是多一次往返、序列化开销、连接池，以及它自己变成新的故障点。
+
+数据库是唯一真相源，最贵也最难扩。
+
+判据：能用 CDN 就别用 Redis，能用进程内就别用 Redis，能不缓存就别缓存。每多一层就多一处不一致和一套失效逻辑。
+
+缓存键设计：所有影响结果的维度必须进键，并且要规范化——参数排序、大小写归一、剔除与结果无关的维度（比如追踪 ID、时间戳），否则语义相同的请求各存一份，命中率直接腰斩；反过来漏进键就是串数据事故。键还要带版本前缀，让「换序列化格式」变成换前缀而不是全量失效。
+
+穿透击穿雪崩在 BFF 里的组合拳和纯 CDN 场景不一样。穿透（key 不存在，每次都回源）用空值缓存：把「查不到」也写进 Redis，TTL 取明显短于正常值（比如 30 到 60 秒），加上参数合法性校验，必要时再上布隆过滤器。击穿（热点 key 瞬间过期，大量并发同时回源）用单飞加逻辑过期：把过期时间藏在值里，读到已过期但仍在 stale 窗口内时，先返回旧值再触发后台刷新，读请求永不阻塞。雪崩（大批 key 同时过期）用 TTL 随机抖动打散过期时刻。预热是第四个最容易漏的：发版重启、实例扩缩容、Redis 重启都会瞬间制造大批 miss 把下游打穿，所以滚动发布要配预热或者限速放量。
+
+stale-while-revalidate 的实现和适用条件。实现上就是「逻辑过期 + 后台刷新 + 单飞」三件套：值里带 exp 时间戳，读到 exp 已过但仍在 stale 窗口内，返回旧值并异步触发一次带回源锁的刷新（用 SET NX 拿锁，保证同一时刻只有一个回源），刷新成功后覆盖值和 exp。适用条件是三条同时成立：业务允许明确可接受的陈旧窗口；有可靠的刷新触发时机（读命中过期时触发，或独立定时任务按热点清单预刷新）；以及陈旧数据在展示层不会造成错误决策。商品详情、推荐位、计数器可以；余额、库存、订单状态不行。这条边界必须落到「哪个接口」上，而不是落到「团队要不要用 SWR」上。
+
+一致性边界要先给数据分类，再谈手段。可最终一致的：目录、推荐、首页配置、计数、商品详情这类只读展示类，可容忍分钟级延迟。必须强一致的：余额、库存、订单状态机、权限与配额。中间还有一类半强一致的：用户资料这类读多写少，但要求「我刚改完就要看到」。
+
+强一致数据的最优解往往不是「把缓存调得更实时」，而是「这类接口不走缓存」或「写后立即删 key 加版本号校验」。版本号和时间戳是兜底手段：缓存值里带单调递增的 version 或 updatedAt，读请求带上客户端缓存的版本（If-None-Match 之类的形态），服务端比对不一致就回源或直接让上层重取；前端侧版本号还能防止多标签页把旧数据覆盖回新数据。
+
+幂等键在缓存穿透场景里怎么用，这里有四个容易忽略的点。第一，幂等表本身也会被穿透：客户端或攻击者随机生成幂等键，每次都是新键，幂等表永远 miss，结果全部回源，所以幂等记录也要有墓碑和请求体摘要校验——同一个键配不同请求体直接拒绝，否则就成了「用旧结果覆盖新请求」。第二，幂等表是防穿透的负缓存，但只在客户端复用同一个键重试时成立，随机键它挡不住。第三，两个 TTL 的关系是硬约束：幂等记录的 TTL 必须大于等于客户端最大重试窗口，且大于等于缓存 TTL，否则会出现「缓存已失效、幂等记录还在」的窗口——重试时缓存回源拿到新值，幂等表命中返回旧值，表现为「重试后订单状态回退」；反过来幂等 TTL 比缓存短，就是「幂等记录过期、缓存还在」，重试被当成新请求重新执行，直接重复扣款。第四，幂等表不能当缓存用：它的语义是「不删除、不提前过期」，与缓存的 LRU 淘汰相反，两者必须分命名空间、分存储策略。
+
+限流和熔断放在哪一层。限流必须在缓存查询之前，否则缓存穿透流量（key 永远 miss）会绕过限流直打源站。限流要分维度分层：IP 和网段维度的防扫描放网关，租户与用户维度的配额和公平性放 BFF，接口或资源维度的防单点打爆放 BFF 路由上。
+
+熔断放在 BFF 到下游这一跳，因为 BFF 是唯一掌握所有下游健康度的地方。Redis 整体不可用时要熔断的是「读缓存」并降级成直接读源，而不是熔断业务写入。熔断粒度取决于下游调用方式：BFF 直连固定实例可以按实例熔断，走服务发现则按逻辑服务熔断。
+
+缓存命中要不要消耗配额，判据是「这套限流保护的是谁」。保护源站的配额不应该被缓存命中消耗，但防止单个用户狂刷接口的配额应该消耗。所以要分两套计数：一套按入口请求数（不管缓存命中与否），一套按回源数（只对 miss 计）。这个区分很关键，否则缓存命中率一高，源站保护形同虚设。
+
+缓存与降级在故障时的优先级，别背口号，用三个问题判：这份数据会不会参与用户的写决策？陈旧窗口内用户能不能看见差异？有没有可信的兜底数据？
+
+参与写决策的（余额、库存、额度）宁可报错也不给旧值，因为旧值会让用户做出错误决策甚至造成资损。不参与写决策且陈旧可见的（商品详情、行情）宁可给旧值，但要标注数据时间让用户自己判断。有可信兜底（默认推荐位、静态配置）就降级到兜底，但必须在监控里把「降级命中」和「正常命中」分开统计，否则降级会悄悄掩盖故障。
+
+还有一条容易被忽略的：Redis 整体不可用时，默认行为应该是「跳过缓存直读源 + 立即对该路径限流」，而不是无限放行。这条和限流放在缓存之前是同一件事的两面：限流要能感知缓存层故障。
+
+最后收口成可执行的判据：接口满足「读多写少 + 可容忍分钟级陈旧 + 回源很贵」才上缓存并配 SWR；接口「参与用户写决策」就别上缓存；接口「回源很便宜」上缓存只是白添复杂度。
+
+```js
+// 题库示例：BFF 侧的 Redis 缓存封装
+// 目标：命中返新数据；过期但在 stale 窗口内返旧数据并后台刷新（SWR）；
+// 同一 key 并发只回源一次（单飞）；TTL 加抖动防雪崩；查不到也写短 TTL 墓碑防穿透。
+import { createClient } from 'node:redis';
+
+export const redis = createClient({ url: process.env.REDIS_URL });
+
+const jitter = (base) => base + Math.floor(Math.random() * base * 0.2);
+
+// 键规范化：剔除与结果无关的维度（追踪 ID 等），其余按字典序排序
+export function buildKey(ns, params) {
+  const norm = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => k + '=' + String(v).trim().toLowerCase())
+    .sort()
+    .join('&');
+  return ns + ':' + norm;
+}
+```
+
+```js
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function singleFlight(key, loader, softTtl, tombTtl) {
+  const lockKey = 'lock:' + key;
+  const locked = await redis.set(lockKey, '1', { NX: true, PX: 5000 });
+  if (!locked) {
+    // 已有线程在回源：轮询等它写回，避免惊群
+    for (let i = 0; i < 20; i += 1) {
+      await sleep(25);
+      const raw = await redis.get(key);
+      if (raw) return JSON.parse(raw);
+    }
+    // 等不到就自己回源：宁可多打一次源，也不能把请求挂住
+  }
+  try {
+    const v = await loader();
+    const entry = JSON.stringify({ v, exp: Date.now() + jitter(softTtl) });
+    // 物理过期要明显大于逻辑过期，SWR 判的是逻辑过期
+    await redis.set(key, entry, { EX: Math.ceil((softTtl * 3) / 1000) });
+    return JSON.parse(entry);
+  } catch (err) {
+    // 回源失败写墓碑：阻断穿透，同时把错误抛给上层决定降级
+    await redis.set(key, JSON.stringify({ v: null, tomb: true, exp: Date.now() + tombTtl }),
+      { EX: Math.ceil(tombTtl / 1000) });
+    throw err;
+  } finally {
+    if (locked) await redis.del(lockKey);
+  }
+}
+
+export async function getWithSWR(key, loader, { softTtl = 30_000, staleTtl = 300_000, tombTtl = 60_000 } = {}) {
+  const raw = await redis.get(key);
+  const now = Date.now();
+  if (raw) {
+    const entry = JSON.parse(raw);
+    if (entry.exp > now) return { data: entry.v, state: 'hit' };
+    if (entry.exp > now - staleTtl) {
+      // 逻辑过期：先给旧值，再后台刷新（不 await，不拖慢主链路）
+      singleFlight(key, loader, softTtl, tombTtl).catch(() => {});
+      return { data: entry.v, state: 'stale' };
+    }
+    await redis.del(key); // 超出 stale 窗口，视为不可用
+  }
+  const fresh = await singleFlight(key, loader, softTtl, tombTtl);
+  return { data: fresh.v, state: 'miss' };
+}
+```
+
+```js
+// 幂等键与缓存键：命名空间隔离，两个 TTL 的关系是硬约束
+export const IDEM_NS = 'idem';
+export const CACHE_NS = 'cache';
+
+// 幂等记录的 TTL 必须 >= 客户端最大重试窗口，且 >= 缓存 TTL
+export function ttlPlan({ cacheSoftTtl, clientRetryWindowMs }) {
+  return { cacheSoftTtl, idemTtl: Math.max(clientRetryWindowMs, cacheSoftTtl) * 2 };
+}
+
+// 链路顺序：认证 -> 限流 -> 幂等查 -> 缓存查 -> 回源 -> 幂等写回
+// ctx 是请求上下文（user / route / params / origin / idemStore 等）
+export async function handleRequest(ctx) {
+  await ctx.authenticate();
+
+  if (!(await ctx.rateLimit({ user: ctx.user.id, route: ctx.route }))) {
+    return ctx.fail(429, 'rate_limited');
+  }
+
+  const idemKey = ctx.idempotencyKey
+    ? IDEM_NS + ':' + ctx.user.id + ':' + ctx.idempotencyKey
+    : null;
+  if (idemKey) {
+    const hit = await ctx.idemStore.get(idemKey);
+    // 同键不同请求体说明客户端有 bug，直接拒绝，别返回旧结果
+    if (hit && hit.requestHash !== ctx.requestHash) {
+      return ctx.fail(422, 'idempotency_key_reuse');
+    }
+    if (hit) return ctx.json(hit.response, { replayed: true });
+  }
+
+  const key = buildKey(CACHE_NS + ':' + ctx.route, { ...ctx.params, uid: ctx.user.id });
+  const { data, state } = await getWithSWR(key, () => ctx.origin.fetch(ctx.params), {
+    softTtl: ctx.policy.cacheSoftTtl,
+    staleTtl: ctx.policy.staleTtl,
+  });
+
+  const response = { ...data, cacheState: state };
+  if (idemKey) {
+    const { idemTtl } = ttlPlan({
+      cacheSoftTtl: ctx.policy.cacheSoftTtl,
+      clientRetryWindowMs: ctx.policy.clientRetryWindowMs,
+    });
+    await ctx.idemStore.put(idemKey, { requestHash: ctx.requestHash, response }, { ttl: idemTtl });
+  }
+  return ctx.json(response);
+}
+```
+
+```js
+// 降级优先级：先判断「陈旧数据会不会让用户做错决策」
+export function decideWhenOriginDown({ participatesInWrite, staleVisibleToUser, hasFallback }) {
+  if (participatesInWrite) return 'error';                    // 余额/库存：宁可 5xx，不给旧值
+  if (staleVisibleToUser) return 'serve-stale-with-timestamp'; // 详情/行情：陈旧可接受，但要标时间
+  if (hasFallback) return 'serve-fallback';                     // 默认推荐位/静态配置
+  return 'error';
+}
+```
+
+**面试官追问**
+- 限流放在缓存查询之前和之后，分别会出现什么现象？为什么「缓存命中不消耗源站配额」要单独做一套计数？
+- 幂等记录的 TTL 和缓存 TTL 谁必须更长？如果幂等记录先过期了，线上具体会出什么现象，怎么第一时间发现？
+- 你怎么给一个接口判断它到底该不该上缓存？给出一套可执行的判据，并说明「参与用户写决策」这条为什么是硬红线。
 
 ---
 

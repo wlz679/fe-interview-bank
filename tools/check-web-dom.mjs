@@ -18,10 +18,10 @@ const count = (needle, text) => text.split(needle).length - 1;
 
 /* [模式, 期望命中数, 是否扫全文] */
 const checks = [
-  ['class="toc-row', 375],
+  ['class="toc-row', 392],
   ['class="toc-h"', 17],
   ["全部章节 · 目录", 1],
-  ['id="brandCount">2026 / 375<', 1],
+  ['id="brandCount">2026 / 392<', 1],
   ['id="qcount"', 0],
   ['class="modes"', 0],
   ['id="mark"', 0],

@@ -27,7 +27,7 @@ for (const f of files) {
 
 const head = `# 高级前端面试题库（2026）
 
-面向阿里 / 京东 / 百度 / 腾讯的高级前端岗位。共 **${total} 题**，12 章。
+面向阿里 / 京东 / 百度 / 腾讯的高级前端岗位。共 **${total} 题**，${files.length} 章。
 事实基线为 2026-11 核实状态（React 19.2 / Vue 3.5 稳定 + 3.6 rc / Vite 8 / TypeScript 6 beta / Node 26 / Next.js 16）。
 
 ## 目录

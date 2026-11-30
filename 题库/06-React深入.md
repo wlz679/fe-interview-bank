@@ -1,6 +1,6 @@
 # 第 06 章 React 深入
 
-> 本章共 24 题，覆盖：React 19.2 新增能力（useEffectEvent、cacheSignal、Performance Tracks、`<Activity>`、Partial Pre-rendering、流式 SSR 与 Node 端 Web Streams）、渲染与提交两个阶段、Fiber 与 lane 优先级模型、并发渲染、Hooks 闭包陷阱与陈旧状态、useEffect 与 useLayoutEffect 的时机与依赖数组、React Compiler 与手动 memo、useReducer 与状态建模、Context 性能与拆分、外部 store 订阅与选择器、key 的作用与陷阱、状态管理选型、Server Components 与 Server Actions、hydration 错误与错误边界、表单与合成事件、测试与可访问性、性能排查方法论。建议投入 8~10 小时，其中 Q06-004、Q06-010、Q06-017 三题建议动手写代码。
+> 本章共 29 题，覆盖：React 19.2 新增能力（useEffectEvent、cacheSignal、Performance Tracks、`<Activity>`、Partial Pre-rendering、流式 SSR 与 Node 端 Web Streams）、渲染与提交两个阶段、Fiber 与 lane 优先级模型、并发渲染、Hooks 闭包陷阱与陈旧状态、useEffect 与 useLayoutEffect 的时机与依赖数组、React Compiler 与手动 memo、useReducer 与状态建模、Context 性能与拆分、外部 store 订阅与选择器、key 的作用与陷阱、状态管理选型、Server Components 与 Server Actions、hydration 错误与错误边界、表单与合成事件、测试与可访问性、性能排查方法论。建议投入 8~10 小时，其中 Q06-004、Q06-010、Q06-017 三题建议动手写代码。
 
 ---
 
@@ -655,15 +655,71 @@ export default function AddToCartForm({ productId }: { productId: string }) {
 
 **参考答案**
 
-先给结论：<Activity> 是 React 19.2 新增的组件，用来表达"这块 UI 在某些时刻可见、在某些时刻不可见但仍然保持挂载"。它有两种模式：mode="visible" 正常显示并可交互；mode="hidden" 把内容从视觉上隐藏（不可见、不占位、不能交互），但组件的状态与副作用保持不变，并且可以在隐藏期间预先渲染好内容，等切回 visible 时立刻呈现。
+先给结论：<Activity> 是 React 19.2 新增的组件，用来表达"这块 UI 在某些时刻可见、在某些时刻不可见但仍然保持挂载"。它有两种模式：mode="visible" 正常显示并可交互；mode="hidden" 把内容从视觉上隐藏（不可见、不占位、不能交互），但组件的状态与 DOM 保持不变（隐藏时它的 effect 会被销毁），并且可以在隐藏期间预先渲染好内容，等切回 visible 时立刻呈现。
 
 它的价值在两个场景。一是"保留现场"：路由切换时把上一页留在 hidden 而不是卸载，返回时表单内容、滚动位置、展开状态都还在，用户感知不到重建。二是"预渲染"：在用户还没点到之前，就在后台把下一个页面的内容渲染好（数据已经就绪时），用户点击时直接显示，体感上是瞬时的。这两件事传统做法都要靠手工管理：要么卸载丢状态，要么用 CSS 隐藏但 React 不知道、依然参与渲染与提交。
 
 必须分清它和 Suspense 的区别：Suspense 解决"数据还没准备好，先显示 fallback"；<Activity> 解决"内容已经就绪，只是暂时不想让它出现在屏幕上"。前者是等待，后者是暂存。
 
-坑与边界有几处。第一，hidden 状态的子树仍然占用内存，组件状态保留、订阅保持、effect 不会清理，长时间隐藏的大子树会持续消耗内存与心跳，这是它与卸载的取舍——你换来的是状态保留，付出了资源占用。第二，hidden 里的组件不响应任何用户交互，把它当成"两个页面同时可用"是误用。第三，预渲染需要在合适的时机发生，数据没到位时预渲染没有意义；通常的做法是在隐藏状态下发起数据请求，就绪后切换到 visible 模式。
+坑与边界有几处。第一，hidden 状态的子树仍然占用内存，组件状态与 DOM 保留，但订阅会被清理、effect 会被销毁，长时间隐藏的大子树会持续占用内存，这是它与卸载的取舍——你换来的是状态保留，付出了内存占用。第二，hidden 里的组件不响应任何用户交互，把它当成"两个页面同时可用"是误用。第三，预渲染需要在合适的时机发生，数据没到位时预渲染没有意义；通常的做法是在隐藏状态下发起数据请求，就绪后切换到 visible 模式。
 
 还有一个实践上的注意点：<Activity> 的模式切换是 React 层面的可见性管理，它保证隐藏时不参与布局与绘制，也保证再次显示时 DOM 与状态是对齐的——这比手写 `display: none` 加上"假装卸载"的做法可靠得多，因为手写方案里组件仍在参与渲染，其 effect 也在跑，你只是骗了自己的眼睛。
+
+先说怎么验证，因为它能一次性把 <Activity> 的语义钉死，也是面试现场区分"真用过"和"看过文档"的试金石。用 `npx create-vite@latest activity-demo --template react-ts` 起一个最小工程，`npm i && npm run dev` 跑起来后先敲 `npm ls react` 确认锁定的版本里确实导出了 <Activity>——这个 API 是 React 19.2 才有的，低版本上 import 直接失败而不是静默降级。再按下面这个最小复现搭两个 tab，来回切 mode，验证点是四个：Elements 面板里被隐藏那棵子树的 DOM 节点还在，节点上挂的是 `display: none`（不是 `visibility: hidden`，节点也没有被移除）；Console 里切到 hidden 打印的是 effect 的 cleanup，切回 visible 打印的是 effect 重新执行；计数器的数值和 textarea 里的草稿都还在；React DevTools Profiler 里能看到隐藏子树仍会因新 props 产生渲染，但这次渲染被推迟到低优先级。React 19.2 的 Performance Tracks 在 Chrome DevTools 的 Performance 面板里能直接印证：Scheduler 轨会显示这段工作被降级延后，Components 轨能看到 Mount 这类标记。开发期挂上 <StrictMode>，它会主动做一轮 Activity 的卸载与挂载，能提前暴露"只在挂载时清理、没写 cleanup"的副作用。
+
+```jsx
+// ActivityDemo.tsx —— 验证 <Activity> 语义的最小复现
+import { Activity, useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+function Panel({ title }: { title: string }) {
+  const [count, setCount] = useState(0);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    console.log('[effect mount]', title);
+    return () => console.log('[effect cleanup]', title);
+  }, [title]);
+
+  // DOM 副作用不会随 hidden 自动停止，必须自己清理
+  useLayoutEffect(() => {
+    const el = videoRef.current;
+    return () => el?.pause();
+  }, []);
+
+  return (
+    <section>
+      <h2>{title}</h2>
+      <button onClick={() => setCount((c) => c + 1)}>count={count}</button>
+      <textarea />
+      <video ref={videoRef} src="/demo.mp4" muted playsInline />
+    </section>
+  );
+}
+
+export default function App() {
+  const [tab, setTab] = useState<'a' | 'b'>('a');
+  return (
+    <>
+      <button onClick={() => setTab('a')}>A</button>
+      <button onClick={() => setTab('b')}>B</button>
+      <Activity mode={tab === 'a' ? 'visible' : 'hidden'}>
+        <Panel title="A" />
+      </Activity>
+      <Activity mode={tab === 'b' ? 'visible' : 'hidden'}>
+        <Panel title="B" />
+      </Activity>
+    </>
+  );
+}
+```
+
+线上排查按"现象 → 面板 → 根因 → 止损"走。现象是切回上一个页面表单内容空了：先在 Elements 面板确认那块 DOM 还在不在，不在了就说明用的还是条件渲染卸载，或者更隐蔽的一种——把 <Activity> 写在了条件渲染内部（`{open && <Activity>…</Activity>}`），边界跟着父级一起被卸载，Activity 等于没加；止损是把边界提到条件渲染外面。现象是隐藏的 tab 还在上报心跳、<video> 还在出声：Effects 在 hidden 时确实被清理了，但 DOM 侧的副作用不会随隐藏停止，元素还留在文档里；止损是给这类标签补一个带 cleanup 的 useLayoutEffect 主动暂停。现象是预渲染没效果、点过去照样转圈：官方口径是只有能激活 Suspense 边界的数据源（比如用 `use` 读的 Promise）才会在预渲染期被取数，写在 useEffect 里的 fetch Activity 发现不了；止损是把取数下沉到 Suspense 数据层，先让数据就绪、再切 visible。现象是内存只涨不跌：hidden 会保留 DOM 与状态，用 DevTools 的 Memory 面板做两次 heap snapshot 对比就能定位到是哪棵子树。
+
+取舍和边界要讲清三点。第一，hidden 并非"零成本"：DOM 和状态都留着，子树仍会响应新的 props 在低优先级重渲染，被推迟的是 effect 与更新优先级，不是把它冻结；隐藏一棵很大的列表仍有渲染成本，必要时用 memo 或缩小 props 面积。第二，hidden 状态下 effect 不挂载，靠 effect 驱动的逻辑（曝光埋点、焦点管理、入场动画启动）在预渲染阶段根本不会发生，埋点要等真正 visible 之后再打，否则会虚报或重复。第三，什么时候不该用：确认弹窗、Toast、跑完就扔的中间结果这类一次性内容，直接卸载更省内存；Activity 的价值建立在"大概率还会回来"这个前提上，用户可能再也不回来的页面留着它只是纯占用。
+
+反例有两个。一个是拿 CSS 模拟：`opacity: 0`、`visibility: hidden` 或 `height: 0` 的方案里元素仍占位、仍可聚焦、仍参与命中测试，effect 也照跑不误，等于只骗了自己的眼睛；Activity 的 `display: none` 是 React 层面的语义，布局与命中测试都真的失效。另一个是官方文档点名的边界：<Activity mode="hidden"> 包一个只返回文本的组件时，因为没有对应的 DOM 元素可以挂 `display: none`，hidden 状态下它什么都不渲染，visible 时才有文本——所以别拿 Activity 当占位符用。
+
+坑清单收尾：Activity 边界写在条件渲染内部等于没加；把清理逻辑放在 effect 的挂载分支而不是 cleanup 函数里，hidden 时不会执行；预渲染取数放在 useEffect 里不会被提前触发；隐藏子树仍响应新 props 重渲染，大列表要额外做 memo；只渲染文本的子树 hidden 时无输出；Activity 与 ViewTransition 有联动——由 startTransition 触发从 hidden 变 visible 会播 enter 动画、反向会播 exit 动画，页面切换动画要一起设计；最后是版本，<Activity> 是 React 19.2 才引入的 API，19.0/19.1 上并不存在，升级前要确认框架实际锁定的 React 版本与 React DevTools 版本（DevTools 认得 Activity 才能在组件树里看到它）。
 
 **面试官追问**
 - <Activity> 隐藏的子树里，effect 会继续跑吗？定时器会被清理吗？

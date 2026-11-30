@@ -1,6 +1,6 @@
 # 第 03 章 浏览器原理与 Web 平台
 
-> 本章共 22 题，覆盖：关键渲染路径与重排重绘、合成层提升与层爆炸、事件流与事件委托、passive 与默认行为、页面加载与导航生命周期、存储体系与 Cookie 属性、IndexedDB 封装、Web Worker 家族、Service Worker 与 Cache API、离线能力、SSE / WebSocket / WebTransport 选型、View Transitions、WebGPU、Shadow DOM 与插槽、CSP 与 XSS / CSRF 防御链路、剪贴板与拖拽 API、资源提示策略。建议投入 6~8 小时。
+> 本章共 25 题，覆盖：关键渲染路径与重排重绘、合成层提升与层爆炸、事件流与事件委托、passive 与默认行为、页面加载与导航生命周期、存储体系与 Cookie 属性、IndexedDB 封装、Web Worker 家族、Service Worker 与 Cache API、离线能力、SSE / WebSocket / WebTransport 选型、View Transitions、WebGPU、Shadow DOM 与插槽、CSP 与 XSS / CSRF 防御链路、剪贴板与拖拽 API、资源提示策略。建议投入 6~8 小时。
 
 ---
 
@@ -43,6 +43,10 @@
 
 修复思路是三条：把读操作批量提到写操作之前，形成「一轮读、一轮写」的两段式；把测量放进 requestAnimationFrame 回调或 ResizeObserver 回调，此时上一帧布局已提交，读到的值是稳定的；能用 transform 表达位移就别改 top 和 left。顺带一个边界：并非所有改样式都会触发全局重排，脱离文档流的元素（position: fixed、脱离流的 absolute）以及只影响绘制的属性不会引起大范围重排；批量修改时切换 class 通常优于逐条写 style 属性，因为前者只让样式失效一次。
 
+把改动按代价分档，排查时从轻到重试：改 `transform`、`opacity` 只触发合成；改 `background`、`color`、`box-shadow` 是纯重绘；改 `width`、`top`、`font-size` 触发重排并连带重绘，其中 `font-size` 会让整段文本重新断行、下游兄弟节点一起重算；改 `display`、`flex-direction` 这类布局属性则是大范围重排。
+
+验证用三个面板串起来：Performance 录制一段交互，看 Main 轨道里 Layout、Recalc Style、Paint 三条条带谁最长；Rendering 打开 Paint flashing，重绘区域会闪红边，能看出改一个颜色却让整块列表重绘；FPS 表用来对齐掉帧时刻。
+
 **面试官追问**
 - 怎么在不改业务代码的前提下先判断页面里存在强制同步布局？
 - `transform: translateX()` 和改 `left` 都能移动元素，为什么前者更适合做动画？
@@ -68,6 +72,10 @@
 
 正确做法是先确认真的是合成瓶颈，再只提升少数必要元素；长列表优先用虚拟滚动减少节点数量，这比加 `will-change` 有效一个量级；能用 opacity 就不用 filter，因为 filter 需要离屏渲染整层，代价明显更高；动画结束后用 `animationend` 监听把 `will-change` 移除。
 
+复现层爆炸的实验很短：给两百条列表项统一加上 `will-change: transform`，Layers 面板里层数从个位数涨到两百多层，每层内存估算加起来数倍于页面本身；再录制滚动，Paint 和 Layout 都很短但合成与 GPU 段明显变长，帧率不升反降。去掉这行 `will-change`，层数回落、滚动恢复，两组截图就是证据。
+
+阈值可以这样定：层的纹理总面积超过三倍视口面积、或者层数超过一屏元素数量，就该回头砍层。移动端更敏感，因为显存小且 GPU 是分块渲染的，每多一层就多一份纹理分配和一批合成命令。
+
 **面试官追问**
 - `will-change: transform` 和写 `transform: translateZ(0)` 有什么区别，为什么通常推荐前者？
 - 怎么量化一个页面的合成层内存开销，阈值定在哪里算异常？
@@ -88,6 +96,18 @@
 三个高频坑。一是很多人以为 `preventDefault()` 能阻止冒泡，实际上它只取消默认行为（表单提交、链接跳转、复选框切换、文本选中），冒泡照旧进行。二是冒泡假设对一部分事件不成立：focus、blur 不冒泡，要用 focusin、focusout；mouseenter、mouseleave 不冒泡，要用 mouseover、mouseout；元素上的 scroll 事件不冒泡，但 document 上的 scroll 冒泡。三是事件穿过 Shadow DOM 边界时 target 会被重定向，监听器在 host 上收到的 target 是 shadow 内部那个元素而不是 host，要拿完整路径得用 `composedPath()`。
 
 面试里高频追问的是 React 的 `onClick`：React 的合成事件机制把事件统一挂到根节点上，用冒泡模拟出捕获与冒泡的语义，好处是避免每个节点都挂监听器、也避免了节点卸载时解绑的复杂度；代价是 `onClick` 拿到的是合成事件对象，`nativeEvent` 才是原始事件对象，且对非冒泡事件的模拟支持有限。
+
+```js
+for (const [label, capture] of [['capture', true], ['bubble', false]]) {
+  document.addEventListener('click', (e) => {
+    console.log(label, e.eventPhase, e.target.tagName, e.currentTarget.tagName)
+  }, { capture })
+}
+```
+
+阶段可以在页面里直接验证：document 上分别用捕获和冒泡各注册一个监听器，目标元素上再注册一个，回调里打印 `event.eventPhase`，取值 1 是捕获、2 是目标阶段、3 是冒泡；把事件源换成最深的子节点，祖先监听器里 `target` 恒为最深节点而 `currentTarget` 恒是祖先自己。
+
+线上排查先看监听器挂了多少：DevTools 选中元素后 Event Listeners 面板分捕获、冒泡两栏列出，console 里 `getEventListeners(el)` 同样能拿到。但委托不是万能的，需要按目标做差异化处理时，祖先上的拦截已经晚了一步，必须在目标上单独挂监听器。
 
 **面试官追问**
 - `stopPropagation` 和 `stopImmediatePropagation` 分别阻止了什么，谁先发生？
@@ -178,6 +198,10 @@ export function bindDelegatedList(root: HTMLElement, opts: DelegatedListOptions)
 
 另一个容易踩的坑：`event.preventDefault()` 在 touchmove 里调用会阻止滚动，如果既加了 passive 又想阻止默认行为，行为是互相矛盾的——passive 下 preventDefault 不但无效，浏览器还会主动报错提醒开发者。规范做法是把需要阻止滚动的监听器单独注册成非 passive，或者干脆用 `overscroll-behavior: contain` 这类 CSS 手段在容器边界处接管滚动。
 
+复现卡顿最省事的是 A/B 对照：同一个滚动容器，一版用默认的 `addEventListener('touchmove', handler)`，另一版加 `{ passive: true }`，handler 里刻意读一次 `getBoundingClientRect()`，两版都录 Performance。前者会出现 Scrolling took X ms 的警告、Scrolling 轨道标红、帧率下滑，后者警告消失，滚动不再等主线程。
+
+线上排查按现象反推：先确认掉帧发生在滚动期而不是加载期，再看 Scrolling 轨道有没有 Scrolling took X ms 标记，有标记说明滚动在等主线程，然后去 Main 轨道找同一时刻的长任务。
+
 **面试官追问**
 - 为什么 `touchstart` 加 passive 会有收益，`touchmove` 呢？
 - `scroll` 事件在元素上和在 document 上，冒泡行为有什么不同？
@@ -247,6 +271,10 @@ Domain 和 Path 决定作用域。默认情况下浏览器会把它记在「当�
 
 配错的典型后果要能对上号：缺 HttpOnly → XSS 可直接偷走会话；缺 Secure → 混合内容或 http 链路泄露 Cookie，局域网抓包就能看到；SameSite 用成 None 且没配 Secure → 浏览器直接丢弃，表现为「跨站回调收不到 Cookie，功能莫名失效」；Domain 写太宽 → 任一子域沦陷即等于全站沦陷。
 
+属性是否按预期下发，看 DevTools Application 面板的 Cookies 列表，每行都列出实际生效的 Domain、Path、Expires、SameSite、Secure、HttpOnly。故障从这里反推：跨站回调收不到 Cookie，先看 Set-Cookie 是否被浏览器直接拒收；子域拿不到登录态，看 Domain 与 Path 是否匹配当前请求。
+
+线上排查同理：登录立刻掉，看请求头里 Cookie 在不在；跨站跳转回来丢状态，多半是 SameSite=Strict 连顶级导航都拦掉了；抓包看到明文会话值说明缺 Secure；Cookie 超量被浏览器静默丢弃时，表现为随机几个接口没登录态。
+
 **面试官追问**
 - 跨站支付回调时 SameSite 要怎么配，配 None 有哪些必须同时满足的条件？
 - Cookie 数量和大小限制会带来什么线上问题，你会怎么处理？
@@ -269,6 +297,10 @@ Domain 和 Path 决定作用域。默认情况下浏览器会把它记在「当�
 什么时候用 A：需要服务端自动识别身份、需要跨站请求携带、需要防 XSS 窃取时，用 HttpOnly Cookie。什么时候用 B：数据不需要被服务端读到、只在同源页面间共享、且确定不含任何凭证时，用 localStorage。什么时候都不该用：把长期有效的刷新令牌、密码、身份证号这类高敏数据放进任何前端可读存储——正确做法是刷新令牌放 HttpOnly Cookie 并强制轮换，短期访问令牌也优先走 Cookie 或走服务端 Session。
 
 配套措施不能省：Cookie 走 HttpOnly + Secure + SameSite，Lax 或按跨站需求配 None；服务端校验 Origin/Referer；敏感操作走一次性令牌或二次验证；前端绝不把 token 打印到 console 或上报到监控。
+
+两种方案的安全性可以在控制台里一秒验证：执行 `localStorage.getItem('token')` 和 `document.cookie`，前者直接打印出完整令牌，说明 XSS 一行代码就能取走；后者对 HttpOnly Cookie 返回空字符串，说明脚本拿不到凭证，攻击者只能诱导浏览器自动发送同源 Cookie。
+
+线上排查路径是：抓一次真实请求，看服务端认的是 Authorization 头还是 Cookie 头；再把令牌过期后的 401 链路走一遍，确认刷新令牌是 HttpOnly 且轮换的，并做了并发去重——多个 401 同时触发会引发刷新风暴把令牌顶掉，用户表现为莫名被登出。
 
 **面试官追问**
 - 纯前端 SPA 和需要服务端渲染的站点在凭证存储上有什么不同？
@@ -381,6 +413,8 @@ export async function idbDelete(db: IDBDatabase, store: string, key: IDBValidKey
 用法是 `openDatabase('app', 1, (db, oldVersion) => { if (oldVersion === 0) { const os = db.createObjectStore('notes', { keyPath: 'id' }); os.createIndex('updatedAt', 'updatedAt') } })`，之后所有写操作都通过上面的辅助函数。
 
 四个必须讲清楚的机制坑。第一，事务的存活边界：事务在控制权交回事件循环时可能自动提交，因此在事务回调里 `await` 一个与 IndexedDB 无关的 Promise（比如 fetch），事务可能已经关闭，后续 request 抛 InvalidStateError；规避方式是让请求链在同一批微任务里发起，或者把网络请求放到事务之外。第二，`<all>` 与 `getAll` 对大结果集会一次性占用内存，数据量大时应该用游标（`openCursor`）逐条处理。第三，多标签页并发：每个标签页各自持有一个连接，`onversionchange` 必须关闭连接，否则别页的版本升级会被 blocked 卡住。第四，配额与持久化：用 `navigator.storage.estimate()` 查询用量与配额，用 `navigator.storage.persist()` 申请持久化，避免系统在磁盘紧张时清掉数据；无痕模式下配额极小，写入会抛异常，所以所有写操作都要有 try/catch 降级。第五，版本迁移要分段设计：版本号只增不减，在 `onupgradeneeded` 里按 `oldVersion` 做增量迁移，从 1 到 2 改什么、从 2 到 3 改什么各写一段，而不是假设从 0 一步升到当前版本，否则一个隔了很久才打开的老用户会直接撞上错误。
+
+落地时值得单留一份边界清单。版本升级：版本号只增不减，`onupgradeneeded` 里按 `oldVersion` 分段迁移且迁移要幂等——用户清过缓存会从 0 直接跳到最新版本，库名不要把版本写进去，版本只放在 IndexedDB 的版本字段里。事务边界：一个事务只保证单事务内的原子性，跨事务没有回滚；一次事务只操作一个 store，跨 store 必须用 `db.transaction(["a", "b"], "readwrite")` 显式列出，否则第二个 store 抛 InvalidStateError。异常与配额：`QuotaExceededError` 是超配额，要走降级而不是重试；`AbortError` 是事务被中断；`VersionError` 是版本冲突，重试前必须重新 open 连接。
 
 **面试官追问**
 - 为什么在 IndexedDB 事务里 `await fetch()` 会导致事务失效，原理是什么？
@@ -516,6 +550,8 @@ if ('serviceWorker' in navigator) {
 策略选择的逻辑是：应用外壳（HTML、JS、CSS）必须预缓存，因为它们版本一致、变化慢；带内容哈希的静态资源用缓存优先最划算，因为 URL 变了就是新文件；HTML 导航请求用网络优先，保证内容新鲜度，网络失败时回退到缓存的外壳，保证离线可打开。版本号必须参与缓存名，`activate` 里删掉旧缓存，否则用户会永远拿到老版本。
 
 四个高频坑。第一，`cache.addAll` 是全有全无，一个 URL 404 就让整个 install 失败，旧版本继续服务，所以关键资源要确保可访问，或改用逐个 `cache.add` 加错误处理。第二，缓存的 Response 体是一次性的，读了之后必须 `clone()` 才能再写回缓存。第三，`cache.put` 只接受 GET 请求且要求响应状态正常，`opaque` 响应要谨慎处理。第四，不能缓存带凭据的请求或 Vary 头不匹配的响应，否则会出现跨用户串数据。第五，处理跨域请求时要检查 \`req.mode\`，\`no-cors\` 拿到的 opaque 响应读不到状态码，也没法判断成功与否，用它做缓存命中判断会得出错误结论。
+
+再补三组边界。更新策略：浏览器在导航时检查 sw.js 的字节差异触发更新，另外还会定期检查一次，文件没变就不会更新；`skipWaiting` 让新 SW 立刻接管，但当前页面跑的仍是旧 JS，容易出现新页面配旧缓存的错配，常规做法是提示用户刷新。预缓存失效：`cache.addAll` 遇到一个 404 就让整个 install 失败，页面继续由旧版本 SW 服务，排查看 DevTools 的 Application 面板里的 Service Workers 区域。作用域：scope 必须落在 sw.js 所在目录覆盖范围内，超出会直接抛 SecurityError；另外 404 的 sw.js 返回的是 HTML，浏览器会当无效脚本拒绝注册，表现是代码上线了却一点缓存都没有。
 
 **面试官追问**
 - 预缓存用 `addAll` 还是逐个 `add`，分别适合什么场景？
@@ -674,7 +710,9 @@ export function createSseClient(opts: SseClientOptions) {
 
 结论：View Transitions 把「DOM 更新前后的视觉过渡」交给浏览器原生处理，开发者只需要描述「哪些元素在变化」，浏览器自动完成旧状态截图、新状态截图、元素匹配、差异形变与动画。它最大的价值是消掉了过去手写 FLIP 动画时最麻烦的一段——在不知道新布局尺寸的情况下怎么补间。
 
-同一文档内的用法是把状态更新包进 `document.startViewTransition(callback)`：```js
+同一文档内的用法是把状态更新包进 `document.startViewTransition(callback)`：
+
+```js
 function switchTab(next) {
   const update = () => {
     currentTab = next
@@ -687,9 +725,13 @@ function switchTab(next) {
   }
   document.startViewTransition(update)
 }
-``` 回调里只做「同步地」改完 DOM，浏览器会在改之前抓一张旧状态的快照，改之后抓一张新快照，再按元素身份和 `view-transition-name` 做匹配，形变过渡用 transform 与 opacity 补间，位置与尺寸对不上时会做缩放形变。
+```
 
-跨文档（MPA）之间的过渡则用 CSS 声明：```css
+回调里只做「同步地」改完 DOM，浏览器会在改之前抓一张旧状态的快照，改之后抓一张新快照，再按元素身份和 `view-transition-name` 做匹配，形变过渡用 transform 与 opacity 补间，位置与尺寸对不上时会做缩放形变。
+
+跨文档（MPA）之间的过渡则用 CSS 声明：
+
+```css
 @view-transition {
   navigation: auto;
 }
@@ -697,7 +739,9 @@ function switchTab(next) {
 ::view-transition-new(root) {
   animation-duration: 240ms;
 }
-``` 配合给需要单独动画的元素加 `view-transition-name`。这是页面级导航过渡（列表页到详情页）最自然的用法。
+```
+
+配合给需要单独动画的元素加 `view-transition-name`。这是页面级导航过渡（列表页到详情页）最自然的用法。
 
 代价要说清楚。快照是要占内存的，多个大面积快照同时存在会造成内存压力，移动端低端机更明显；动画期间浏览器需要接管合成，页面上如果有持续变化的元素（视频、实时图表、正在滚动的列表）会出现快照冻结或明显卡顿；`startViewTransition` 的回调必须是同步完成的 DOM 更新，异步数据要提前准备好，否则过渡会等到数据到达才发生，甚至被取消；而且当前实现以 Chromium 系为主流可用，其余内核在逐步跟进，跨浏览器体验一致性需要产品侧接受差异——具体支持情况以 MDN 的兼容性表为准，不要凭记忆写版本号。
 
@@ -777,6 +821,10 @@ function switchTab(next) {
 再看 CSRF 的链路。前端的职责很有限：保证请求带上服务端分配的 CSRF Token（通常从接口读一次存在内存而不是 localStorage，避免 XSS 直接读取），以及不要用 GET 承载有副作用的操作。后端必须在写操作上校验 CSRF Token 或校验 `Origin`/`Referer` 是否在白名单内；Cookie 必须设 SameSite，`Lax` 是合理默认，跨站 iframe 场景才被迫用 `None`。CORS 不是 CSRF 防线——CORS 管的是「能不能读响应」，而 CSRF 关心的是「浏览器会不会自动带上你的身份」，这是两个不同的问题，很多人在这里混淆。
 
 必须点出的误区有三个。一是「用了 CORS 就没有 CSRF」，错，CORS 不阻止请求被发出。二是「用了 JWT 就没有 CSRF」，错，如果 JWT 存在 Cookie 里，浏览器依然会自动带上，CSRF 依然成立，只能靠 SameSite 与 Token 缓解。三是「前端做校验就够了」，错，攻击者完全可以绕开前端直接发请求，所有权威校验必须在服务端。
+
+CSP 有没有生效看两处：Network 面板响应头里有没有 content-security-policy 及其 report-uri；Console 里出现 Refused to execute inline script 这类提示，说明策略正在拦截，提示里会写明拦截原因和被拦截的 URL，违规上报则用来统计是哪类资源在漏。
+
+CSRF 不用复杂工具就能复现：外部页面放一个自动提交的表单指向目标站点的写接口，在既没有 SameSite 保护、服务端也没校验 CSRF Token 时，目标接口会真的执行，因为浏览器自动带上了 Cookie。这恰好说明 CORS 拦不住请求本身，读不到响应不等于请求没发生。
 
 **面试官追问**
 - nonce 形式的 CSP 有什么缺点，静态页面站点怎么用？
