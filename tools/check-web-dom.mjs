@@ -4,24 +4,32 @@
  *   & 'C:\Program Files\Google\Chrome\Application\chrome.exe' --headless=new --disable-gpu \
  *     --user-data-dir="$env:TEMP\mcb_chrome_toc" --virtual-time-budget=8000 --dump-dom \
  *     'file:///D:/E/独立站/前端面试/web/index.html' | Out-File -LiteralPath "$env:TEMP\mcb_toc_dom.html" -Encoding UTF8
- *   node tools/check-web-dom.mjs "$env:TEMP\mcb_toc_dom.html"
+ *   node tools/check-web-dom.mjs "$env:TEMP\mcb_toc_dom.html" [期望题数，默认 392]
  * 期望值对应 docs/superpowers/plans/2026-11-27-章节目录页.md Task 3 Step 5（首屏 = 全部章节目录态）。
  * 口径：渲染类模式只在剥掉 <script> 之后的 DOM 上数（内联的 core.js 源码里本身就有 class="toc-row 等字面量，各多算 1 次）；
  *      __MCB_ 残留检查扫全文（含脚本）。 */
 import { readFileSync } from "node:fs";
 
 const file = process.argv[2];
-if (!file) { console.error("用法：node tools/check-web-dom.mjs <dom.html>"); process.exit(2); }
+if (!file) { console.error("用法：node tools/check-web-dom.mjs <dom.html> [期望题数，默认 392]"); process.exit(2); }
+/* 期望题数默认 392（仓库当前契约）。CI 从构建输出解析真实题数传入，
+   这样将来加题时，题数变化不会被这条渲染守卫误判成「渲染坏了」而卡住发布。
+   内容契约（题目总数必须是 392）由 tools/verify-bank.mjs 负责，两条守卫互不重叠。 */
+const total = Number(process.argv[3] || 392);
+if (!Number.isInteger(total) || total <= 0) {
+  console.error("期望题数必须是正整数，收到：" + JSON.stringify(process.argv[3]));
+  process.exit(2);
+}
 const html = readFileSync(file, "utf8");
 const dom = html.replace(/<script\b[\s\S]*?<\/script>/g, "");
 const count = (needle, text) => text.split(needle).length - 1;
 
 /* [模式, 期望命中数, 是否扫全文] */
 const checks = [
-  ['class="toc-row', 392],
+  ['class="toc-row', total],
   ['class="toc-h"', 17],
   ["全部章节 · 目录", 1],
-  ['id="brandCount">2026 / 392<', 1],
+  ['id="brandCount">2026 / ' + total + '<', 1],
   ['id="qcount"', 0],
   ['class="modes"', 0],
   ['id="mark"', 0],

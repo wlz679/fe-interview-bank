@@ -8,11 +8,20 @@
 | 章节 | 17（语言地基 → 浏览器 → 性能 → 工程化 → 双栈框架 → 架构 → 服务端 → 跨端 → AI → 实战 → CSS → 网络协议 → 算法 → 设计模式 → Git） |
 | 建议总投入 | 120~135 小时（按每天 3~4 小时，约 8 周过一轮） |
 | 事实基线 | 2026-11 核实：React 19.2 / Vue 3.5 稳定 + 3.6 rc / Vite 8 / TypeScript 6 beta / Node 26 / Next.js 16 |
+| 在线阅读 | **https://wlz679.github.io/fe-interview-bank/** （发给朋友，点开即读，无需账号） |
 | 配套脚本 | `tools/verify-bank.mjs`（结构与事实校验）、`tools/audit-bank-depth.mjs`（深度体检：字数 / 代码量 / 追问 / 主题覆盖）、`tools/merge-bank.mjs`（生成分章合并版） |
 
 ---
 
 ## 零、网页版：怎么启动
+
+### 在线阅读（发给朋友）
+
+**https://wlz679.github.io/fe-interview-bank/**
+
+朋友点开链接就能直接读：**不需要 GitHub 账号、不用装任何东西、不用下载文件**，手机和电脑都能开。
+
+线上版由 GitHub Actions 在每次 push 后**从 `题库/*.md` 重新构建并发布**（真相源仍是 Markdown），所以题库更新后链接不变、内容自动跟上。
 
 ### 方式 A：双击（推荐，零依赖）
 
@@ -47,6 +56,8 @@ node tools/build-web.mjs       # 重新把 题库/*.md 构建成 web/index.html
 ```
 
 网页版和 Markdown 是同源的两份产物：**Markdown 是真相源，网页是它的渲染结果**。改题请改 `题库/*.md`，然后重跑上面这条命令。
+
+> 线上版不用手动发布：把改动 push 到 `main`，Actions 会自动重建并发布到同一个链接。
 
 ---
 ## 一、怎么刷（别从第 1 题顺着往下读）
@@ -141,6 +152,8 @@ node tools/build-web.mjs       # 重新把 题库/*.md 构建成 web/index.html
 
 ```
 前端面试题库/
+├─ .github/workflows/
+│   └─ deploy-pages.yml          # 自动重建网页并发布到 GitHub Pages
 ├─ README.md                     # 本文件
 ├─ 启动题库.cmd                  # 双击这个打开网页版题库
 ├─ 前端面试题库-全.md            # 17 章合并单文件版
@@ -158,7 +171,7 @@ node tools/build-web.mjs       # 重新把 题库/*.md 构建成 web/index.html
 │   ├─ build-web.mjs             # 构建脚本（分章 Markdown → 单文件网页）
 │   ├─ test-core.mjs             # 网页版纯逻辑单测（node --test）
 │   ├─ audit-bank-depth.mjs      # 题库深度体检（每章字数 / 代码量 / 追问 / 主题覆盖 + 越界门禁）
-│   ├─ check-web-dom.mjs         # 产物守卫：无头 Chrome 渲染 DOM 的命中数检查
+│   ├─ check-web-dom.mjs         # 产物守卫：无头 Chrome 渲染 DOM 的命中数检查（可传期望题数）
 │   ├─ merge-additions.mjs        # 合并脚本（增补题 → 原章节）
 │   └─ serve.mjs                 # 可选：本地静态服务器
 └─ docs/superpowers/

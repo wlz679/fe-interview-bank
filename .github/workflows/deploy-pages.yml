@@ -1,0 +1,93 @@
+name: Deploy Pages
+
+# 题库或网页源码变动后自动重建并发布
+# 网页版由 题库/*.md（真相源）在 CI 里重新构建，仓库里提交的 web/index.html 只是离线双击用的快照
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "题库/**"
+      - "tools/**"
+      - "web/**"
+      - ".github/workflows/deploy-pages.yml"
+  workflow_dispatch:
+
+# pages: write + id-token: write 是 deploy-pages 的硬要求
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 构建单文件网页
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 准备 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 题库校验（题数 / 题号 / 结构 / 字数 / 深度）
+        run: |
+          set -euo pipefail
+          node tools/verify-bank.mjs
+          node tools/audit-bank-depth.mjs
+
+      - name: 网页版纯逻辑单测
+        run: |
+          set -euo pipefail
+          node --test tools/test-core.mjs
+
+      - name: 从 Markdown 重建网页（真相源是 题库/*.md）
+        run: |
+          set -euo pipefail
+          node tools/merge-bank.mjs | tee build-bank.log
+          node tools/build-web.mjs | tee build-web.log
+
+      - name: 渲染守卫（无头 Chrome 出真实 DOM，再数命中数）
+        run: |
+          set -euo pipefail
+          CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$CHROME" ]; then
+            echo "::notice::未检测到 Chrome，跳过渲染守卫"
+            exit 0
+          fi
+          "$CHROME" --headless=new --disable-gpu --no-sandbox --virtual-time-budget=9000 --dump-dom "file://$PWD/web/index.html" > dom.html
+          TOTAL="$(grep -oE '题目 [0-9]+ 题' build-web.log | grep -oE '[0-9]+' | head -n1)"
+          if [ -z "$TOTAL" ]; then
+            echo "::error::无法从构建输出解析题数"
+            exit 1
+          fi
+          node tools/check-web-dom.mjs dom.html "$TOTAL"
+
+      - name: 收集发布产物（单文件；favicon 已内联为 data URI）
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          cp web/index.html site/index.html
+          echo "发布产物字节数：$(wc -c < site/index.html)"
+
+      - name: 上传 Pages 产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    name: 发布到 GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 发布
+        id: deployment
+        uses: actions/deploy-pages@v4
